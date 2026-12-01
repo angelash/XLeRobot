@@ -535,7 +535,8 @@ async def proxy(request,path,stream=False):
                 media_type=response.headers.get('content-type'),background=BackgroundTask(response.aclose))
         raw=await request.body()
         response=await service.client.request(request.method,UPSTREAM+path,content=raw,
-            headers={'Content-Type':request.headers.get('content-type','application/json'),'Origin':UPSTREAM},timeout=45 if path.startswith('/api/whole-calibration/') else 8)
+            headers={'Content-Type':request.headers.get('content-type','application/json'),'Origin':UPSTREAM},
+            timeout=45 if path.startswith('/api/whole-calibration/') else 18 if path=='/api/web/start' else 8)
         if request.method=='POST' and path.startswith('/api/web/') and response.is_success:
             try:app.state.spatial_journal.accepted_input(path,json.loads(raw or b'{}'),response.json())
             except (ValueError,TypeError):pass

@@ -55,7 +55,7 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
   vm.runInNewContext(source, context, {filename: 'vr.js'});
   await settle();
   const api = window.XLeRobotVR;
-  api.settings.mode = preview ? 'preview' : 'robot'; document.getElementById('confirm').checked = !preview;
+  api.settings.mode = preview ? 'preview' : 'robot';
   await document.getElementById('enter').emit('click');
   const transform = {position: {x: 0, y: 1.6, z: 0}, orientation: {x: 0, y: 0, z: 0, w: 1}};
   const viewer = {transform, views: []};
@@ -73,27 +73,34 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
 }
 
 async function arm(p) {
-  p.button('left', 4, true); p.button('right', 4, true);
-  await p.frame(0); await p.frame(1600);
+  await p.frame(0);
+  p.stick('right', .3, 0); await p.frame(1600);
+  p.stick('right', 0, 0); await p.frame(1650);
 }
 
 const tests = {
-  async 'both buttons must remain held for the whole arming interval'() {
+  async 'a stick directly opens live control without checkbox or unlock gesture'() {
     const p = await page();
-    p.button('left', 4, true); p.button('right', 4, true); await p.frame(0);
-    p.button('left', 4, false); await p.frame(700); await p.frame(1600);
-    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 0);
-    p.button('left', 4, true); await p.frame(1700); await p.frame(2400);
-    assert.equal(p.calls.length, 0);
-    await p.frame(3300); assert.equal(p.api.state().control, true);
+    await p.frame(0); assert.equal(p.calls.length, 0);
+    p.stick('right', 1, 0); await p.frame(100);
+    assert.equal(p.api.state().control, true);
+    const start = p.calls.find(c => c.url === '/api/web/start');
+    assert.deepEqual(start.body, {mode:'vr'});
+    await p.frame(200);
+    assert.equal(p.calls.filter(c=>c.url==='/api/web/vr-input').at(-1).body.head[0], 1);
   },
-  async 'B stops control and a held combo cannot rearm it'() {
-    const p = await page(); await arm(p); assert.equal(p.api.state().control, true);
-    await p.frame(1700);
+  async 'B stops and held motion cannot restart until released'() {
+    const p = await page(); await arm(p);
+    p.stick('right', 1, 0); await p.frame(1700);
     p.button('right', 5, true); await p.frame(1800); await p.frame(3600);
     assert.equal(p.api.state().control, false);
     assert.equal(p.calls.filter(c => c.url === '/api/web/stop').length, 1);
-    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 1);
+    p.button('right', 5, false); await p.frame(3700);
+    assert.equal(p.api.state().control, false);
+    p.stick('right', 0, 0); await p.frame(3800);
+    p.stick('right', 1, 0); await p.frame(3900);
+    assert.equal(p.api.state().control, true);
+    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 2);
   },
   async 'exit during a delayed start cancels and stops the returned session'() {
     const p = await page({delayStart: true}); await arm(p);
@@ -131,34 +138,36 @@ const tests = {
     assert.equal(input.arms.left, null);
     assert.deepEqual(input.base, [0, 0]);
   },
-  async 'preview buttons cannot switch to live control'() {
-    const p = await page({preview: true}); await arm(p);
-    assert.equal(p.api.settings.mode, 'preview'); assert.equal(p.api.state().confirmInVR, false);
-    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 0);
-    await p.frame(3300); assert.equal(p.calls.length, 0);
-    p.button('right', 5, true); await p.frame(3400);
-    assert.equal(p.api.settings.mode, 'preview');
+  async 'preview never starts live control from any motion input'() {
+    const p = await page({preview:true}); await arm(p);
+    p.button('left',1,true);p.button('right',0,true);p.stick('left',1,-1);
+    await p.frame(2000);
+    assert.equal(p.api.settings.mode,'preview');assert.equal(p.calls.length,0);
   },
-  async 'live confirmation and B stop keep the live mode and comparison display'() {
-    const p = await page(); p.document.getElementById('confirm').checked = false;
-    await arm(p);
-    assert.equal(p.api.settings.mode, 'robot'); assert.equal(p.api.state().confirmInVR, true);
-    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 0);
-    p.button('left', 4, false); p.button('right', 4, false); await p.frame(3400);
-    p.button('left', 4, true); p.button('right', 4, true); await p.frame(3500); await p.frame(5100);
-    assert.equal(p.api.state().control, true);
-    p.button('right', 5, true); await p.frame(5200);
-    assert.equal(p.api.settings.mode, 'robot'); assert.equal(p.api.state().control, false);
-    assert.deepEqual(Array.from(p.api.panelLayout(), p => p.name).sort(), ['head','left','preview','right','status']);
-    // In live mode every panel is at the same depth; the video, model and
-    // status rectangles must remain visible without covering one another.
-    const panels = p.api.panelLayout();
-    for (const [i,a] of panels.entries()) for (const b of panels.slice(i+1)) {
-      assert.ok(Math.abs(a.at[0]-b.at[0]) >= (a.size[0]+b.size[0])/2 ||
-        Math.abs(a.at[1]-b.at[1]) >= (a.size[1]+b.size[1])/2, `${a.name} overlaps ${b.name}`);
+  async 'direct live input and B stop keep the comparison display'() {
+    const p = await page(); await arm(p);
+    assert.equal(p.api.state().control,true);
+    p.button('right',5,true);await p.frame(5200);
+    assert.equal(p.api.settings.mode,'robot');assert.equal(p.api.state().control,false);
+    const panels=p.api.panelLayout();
+    assert.deepEqual(Array.from(panels,p=>p.name).sort(),['head','left','preview','right','status']);
+    for(const [i,a] of panels.entries())for(const b of panels.slice(i+1))
+      assert.ok(Math.abs(a.at[0]-b.at[0])>=(a.size[0]+b.size[0])/2 ||
+        Math.abs(a.at[1]-b.at[1])>=(a.size[1]+b.size[1])/2,`${a.name} overlaps ${b.name}`);
+  },
+  async 'one tracked controller can start its own controls'() {
+    const p=await page();p.session.inputSources=p.session.inputSources.filter(s=>s.handedness==='right');
+    await p.frame(0);p.stick('right',1,0);await p.frame(100);
+    assert.equal(p.api.state().control,true);
+    assert.equal(p.api.payload().arms.left,null);assert.equal(p.api.payload().grip.left,null);
+  },
+  async 'a grip or trigger can start control without first releasing that input'() {
+    for(const button of [0,1]) {
+      const p=await page();await p.frame(0);p.button('left',button,true);await p.frame(100);
+      assert.equal(p.api.state().control,true);
+      if(button===1)assert.ok(p.api.payload().arms.left);
+      else assert.equal(p.api.payload().grip.left,1);
     }
-    await p.document.getElementById('choose-robot').emit('click');
-    assert.equal(p.api.settings.mode, 'robot');
   },
   async 'live model shows sent targets and encoder feedback rather than free hand simulation'() {
     const measured = {pan: 0, lift: -105, elbow: 98, wrist: 3.4, roll: 0, grip: .1};
@@ -211,10 +220,11 @@ const tests = {
     const p = await page(); p.api.settings.screenY = .3;
     await p.frame(0); assert.equal(p.api.settings.screenY, .3);
   },
-  async 'live arming requires neutral triggers and sticks'() {
-    const p = await page(); p.stick('left', 0, -1); await arm(p);
-    assert.equal(p.api.state().control, false);
-    assert.equal(p.calls.filter(c => c.url === '/api/web/start').length, 0);
+  async 'held input at XR entry is not replayed before the next intentional input'() {
+    const p=await page();p.stick('left',0,-1);await p.frame(0);await p.frame(100);
+    assert.equal(p.api.state().control,false);
+    p.stick('left',0,0);await p.frame(200);p.stick('left',0,-1);await p.frame(300);
+    assert.equal(p.api.state().control,true);
   },
   async 'left joint adjustment requires a new grip and mutes base and hand following'() {
     const p = await page(); await arm(p);
@@ -248,12 +258,13 @@ const tests = {
     p.stick('right', 0, -1); await p.frame(2100);
     assert.equal(p.api.payload().head[1], 1);
   },
-  async 'a released X+A combo cannot reuse its hold time for a joint mode change'() {
-    const p = await page(); await arm(p);
-    p.button('right', 4, false); await p.frame(1700);
-    assert.equal(p.api.state().jogMode, false);
-    await p.frame(1800); assert.equal(p.api.state().jogMode, false);
+  async 'X+A has no unlock or mode-switch action'() {
+    const p=await page();await p.frame(0);
+    p.button('left',4,true);p.button('right',4,true);await p.frame(100);await p.frame(1800);
+    assert.equal(p.calls.length,0);assert.equal(p.api.state().control,false);
+    assert.equal(p.api.settings.mode,'robot');assert.equal(p.api.state().jogMode,false);
   },
+
 };
 (async () => {
   let failures = 0;

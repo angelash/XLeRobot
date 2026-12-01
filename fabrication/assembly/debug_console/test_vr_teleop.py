@@ -86,6 +86,24 @@ def test_vr_session_is_its_own_mode_and_starts_without_moving(vr):
         vr.vr_input(keys, 0)
 
 
+def test_manual_vr_start_has_no_confirmation_gate_and_captures_profile_once(vr, monkeypatch):
+    r = vr.runtime
+    capture = r.capture_profile
+    calls = []
+    def counted():
+        calls.append(True)
+        return capture()
+    monkeypatch.setattr(r, 'capture_profile', counted)
+    app = FastAPI(); install(app, lambda: r); client = TestClient(app)
+    response = client.post('/api/web/start', json={'mode': 'vr'})
+    assert response.status_code == 200 and response.json()['active']
+    assert len(calls) == 1
+    for port in r.session.ports.values():
+        for i, reg in port.regs.items():
+            if i not in (9, 10):
+                assert word(reg, 42) == word(reg, 56)
+
+
 def test_hand_forward_moves_jaw_forward_by_ratio_and_keeps_tool_pitch(vr):
     token = start(vr); feed = Feed(vr, token); r = vr.runtime
     feed(arms={'left': hand(1)}, scale=1)

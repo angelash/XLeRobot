@@ -191,7 +191,7 @@ class WebTeleop:
         with r.io:
             if mode not in MODES:
                 raise ValueError('未知控制方式')
-            if confirmed is not True:
+            if mode != 'vr' and confirmed is not True:
                 raise ValueError('请先确认已看清周围，手臂与底盘运动范围内无人')
             if self.active or r.controller['controller'] == 'online':
                 raise ValueError('已有控制会话，请先结束后再开启网页控制')
@@ -209,7 +209,7 @@ class WebTeleop:
                 raise ValueError('需要两块原控制板和16颗电机完整应答')
             if any(motors[('COM4', i)]['goal_velocity'] for i in (9, 10)):
                 raise ValueError('双轮目标非零，请先完成停车')
-            prepared = (r.prepare_hardware(True, excluded=vr_policy.motors(disabled, r.arm_ports()))
+            prepared = (r.prepare_hardware(True, excluded=vr_policy.motors(disabled, r.arm_ports()), profile_captured=True)
                         if mode == 'vr' else r.prepare_hardware(True))
             self.blocked = {f"{m['port']}:{m['id']}": m['reason'] for m in prepared['blocked']}
             if not prepared['ready']:

@@ -16,7 +16,7 @@
     </div>
     <a class="button" href="/vr/" target="_blank" rel="noopener" id="open-tab">在新标签打开 ↗</a>
   </header>
-  <p class="hint" id="mode-help">预演和实机都显示正视、侧视、俯视三视图。实机同时显示主镜头、双腕视频及编码器反馈。进入 VR 前选好模式；X+A 开启实机，B 只停止控制，保留实机画面。</p>
+  <p class="hint" id="mode-help">实机同时显示三视图、主镜头、双腕视频及编码器反馈。选择实机并进入 VR，直接操作摇杆、握把或扳机即可控制；B 停止，松开后可继续操作。</p>
 
   <section class="card" aria-labelledby="ready-title">
     <h2 id="ready-title">准备情况</h2>
@@ -34,7 +34,6 @@
       <label class="toggle"><input type="radio" name="mode" value="preview" checked> 预演（不连机器人，只在VR里看映射）</label>
       <label class="toggle"><input type="radio" name="mode" value="robot"> 实机</label>
     </div>
-    <label class="confirm"><input type="checkbox" id="confirm"> 我已看清机器人周围，手臂和底盘运动范围内无人；需要时我会按 <b>B</b> 急停</label>
     <div class="grid">
       <label>速度比例 <output id="scale-out">50%</output><input type="range" id="scale" min="0.2" max="1" step="0.05" value="0.5"></label>
       <label>手臂位移比例 <output id="ratio-out">1.0×</output><input type="range" id="ratio" min="0.25" max="2" step="0.05" value="1"></label>
@@ -76,10 +75,9 @@
       <tr><th>X 或 A 短按</th><td>重新校准：以现在面对的方向为正前方，并把画面摆到眼前（握把按住时无效）</td></tr>
       <tr><th>X 单独长按 1.5 秒</th><td>切换左臂逐关节／手部跟随；逐关节时 A 选择关节，按住左握把＋左摇杆前后调整（最多6°/s，再乘速度比例）。切换／选择前松开握把和摇杆</td></tr>
       <tr><th>Y</th><td>短按按当前视线摆屏幕（含上下角度）；按住 Y + 右摇杆，上下左右微调屏幕，机器人保持</td></tr>
-      <tr><th>X + A 同时按住 1.5 秒</th><td>在实机模式确认开启控制；未勾选安全确认时，松开后再次长按确认。预演模式不会用手柄按钮切到实机</td></tr>
       <tr><th>B</th><td>结束实机控制，关节保持、底盘停车；留在实机模式，视频和三视图继续显示</td></tr>
     </table>
-    <p class="hint">摘下头显、追踪丢失、按系统键离开或页面切走时停止；断网后 650 毫秒未收到新输入即触发停止，实际停车延迟待实机验收。停止后松开 X/A 再重新长按开启。实体 Xbox 手柄任何输入也会结束 VR 控制。</p>
+    <p class="hint">进入实机 VR 后直接操作，无需安全勾选或解锁。B 停止，松开操作后再动手柄即可继续。离页、头显追踪丢失或断网时停止；实体 Xbox 输入优先。</p>
   </section>
 </main>
 <script src="/assets/vr-mapping.js"></script>

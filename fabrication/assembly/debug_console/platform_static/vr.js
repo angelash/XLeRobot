@@ -17,8 +17,8 @@
   let xr = null, refSpace = null, gl = null, renderer = null;
   let control = null, starting = null; // Pending starts are cancelled by every stop.
   let inFlight = false, lastSent = 0, rtt = null, robot = null, robotNote = '未开启';
-  let bodyYaw = 0, placement = null, gear = 1, fine = false, engageCounter = 0, combo = null, mustRelease = false;
-  let confirmInVR = false, readiness = null, frameTime = null, screenAdjusted = false;
+  let bodyYaw = 0, placement = null, gear = 1, fine = false, engageCounter = 0;
+  let readiness = null, frameTime = null, screenAdjusted = false;
   let jogMode = false, jogJoint = 2, jogToggleFired = false, soloXSince = null, inputReady = true;
   const hands = {left: newHand(), right: newHand()};
   const sim = {left: simArm(), right: simArm(), head: [0, 0], base: [0, 0, 0]};
@@ -54,7 +54,6 @@
     $('orient').addEventListener('change', () => { settings.orient = $('orient').checked; save(); });
     $('scheme').value = settings.scheme;
     $('scheme').addEventListener('change', () => { settings.scheme = $('scheme').value; save(); });
-    $('confirm').addEventListener('change', refreshButtons);
     $('enter').addEventListener('click', enterVR);
     $('stop').addEventListener('click', () => stopControl('已在页面结束实机控制'));
     $('choose-robot').addEventListener('click', () => chooseMode('robot'));
@@ -67,9 +66,9 @@
   function chooseMode(mode) {
     if (xr) { flash('先退出 VR，再在页面选择模式；B 只停止实机'); return; }
     if (control || starting) stopControl('切换模式，已结束实机控制');
-    settings.mode = mode; confirmInVR = false; $('confirm').checked = false;
+    settings.mode = mode;
     for (const input of document.querySelectorAll('input[name=mode]')) input.checked = input.value === mode;
-    robotNote = mode === 'robot' ? '实机待开启：确认运动范围无人后，松开 X/A 再长按确认开启' : '预演模式';
+    robotNote = mode === 'robot' ? '实机：进入 VR 后直接操作摇杆、握把或扳机' : '预演模式';
     save(); refreshButtons();
   }
   async function pollReadiness() {
@@ -107,10 +106,10 @@
       setCheck('check-xr', xrSupported ? 'ok' : 'warn', xrSupported ? '支持沉浸式 VR' : '浏览器不支持沉浸式 VR（桌面浏览器正常；请在头显里打开）');
     }
     refreshButtons();
-    status(xrSupported ? '先在本页选择实机或预演，再进入 VR。实机长按 X+A 开启；B 只停止，保留实机画面。' : '在 PICO 浏览器里打开本页后进入 VR');
+    status(xrSupported ? '选择实机并进入 VR，直接操作手柄；B 停止。' : '在 PICO 浏览器里打开本页后进入 VR');
   }
   async function pollRobot() {
-    if (control) return;
+    if (control || starting) return;
     try {
       const response = await fetch('/api/web/status', {signal: timeout(2500), cache: 'no-store'});
       if (!response.ok) {
@@ -125,8 +124,8 @@
     } catch (e) {
       robot = null; setCheck('check-robot', 'bad', '控制服务未响应：' + e.message);
     }
-    if (!confirmInVR && !robotNote.startsWith('开启失败'))
-      robotNote = robot ? (robot.active ? (robot.mode === 'vr' ? 'VR控制中' : '键盘控制占用') : '实机待开启：确认周围无人后长按 X+A') : '控制服务未响应';
+    if (!starting && !robotNote.startsWith('开启失败'))
+      robotNote = robot ? (robot.active ? (robot.mode === 'vr' ? 'VR控制中' : '键盘控制占用') : '直接操作摇杆、握把或扳机即可控制') : '控制服务未响应';
     refreshButtons();
   }
 
@@ -141,15 +140,11 @@
   async function startControl() {
     if (control || starting || !xr || xr.visibilityState !== 'visible' || document.hidden || hands.right.pad.secondary) return;
     if (settings.mode !== 'robot') { flash('当前是预演模式；在页面上选择“实机”后再开启'); return; }
-    if (!$('confirm').checked) { flash('请先在页面上勾选周围安全确认'); return; }
-    if (Object.values(hands).some(h => !h.tracked)) { flash('需要左右手柄均被追踪后才能开启'); return; }
-    if (Object.values(hands).some(h => h.engage)) { flash('请先松开握把'); return; }
-    if (Object.values(hands).some(h => Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15 || (h.pad.trigger || 0) > .05)) {
-      robotNote = '请先松开摇杆和扳机，再长按 X+A'; flash(robotNote); return;
-    }
+    if (!inputReady || !Object.values(hands).some(h => h.tracked)) return;
     const attempt = starting = {session: xr};
+    robotNote = '正在连接实机…'; status(robotNote);
     try {
-      const data = await post('/api/web/start', {confirmed: true, mode: 'vr'}, {signal: timeout(2500)});
+      const data = await post('/api/web/start', {mode: 'vr'}, {signal: timeout(20000)});
       if (starting !== attempt || xr !== attempt.session || xr.visibilityState !== 'visible' || document.hidden) {
         // The response can arrive after B, pagehide or XR end. Stop that exact
         // returned token; it must never revive an abandoned control session.
@@ -159,13 +154,16 @@
       control = {id: data.session_id, seq: 0}; robot = data; robotNote = data.reason;
       acceptFeedback(data.vr?.feedback);
       pulse(['left', 'right'], .6, 120); flash('实机控制已开启');
-    } catch (e) { if (starting === attempt) { robotNote = '开启失败：' + e.message; flash(robotNote, true); } }
+    } catch (e) { if (starting === attempt) {
+      inputReady = false;
+      robotNote = '开启失败：' + (e.name === 'AbortError' ? '控制服务连接超时，松开手柄后重试' : e.message);
+      flash(robotNote, true);
+    } }
     finally { if (starting === attempt) starting = null; refreshButtons(); }
   }
   function stopControl(reason) {
     const id = control?.id || null; control = null;
-    starting = null; combo = null; mustRelease = true;
-    confirmInVR = false;
+    starting = null; inputReady = false;
     for (const h of Object.values(hands)) h.engage = 0;
     robotNote = reason;
     if (id) post('/api/web/stop', {session_id: id}, {keepalive: true}).then(d => {
@@ -235,6 +233,7 @@
       try { refSpace = await session.requestReferenceSpace('local-floor'); } catch { refSpace = await session.requestReferenceSpace('local'); }
       refSpace.addEventListener?.('reset', () => stopControl('VR坐标系已重置，请松开按键后重新校准并开启'));
       renderer = createRenderer(gl); placement = null;
+      inputReady = false;
     } catch (e) {
       status('VR 初始化失败：' + e.message, true);
       try { await session.end(); } catch {}
@@ -259,7 +258,7 @@
     const viewer = frame.getViewerPose(refSpace);
     const dt = frameTime === null ? 0 : Math.min(.1, Math.max(0, (time - frameTime) / 1000)); frameTime = time;
     if (!viewer || viewer.emulatedPosition || xr.visibilityState !== 'visible' || document.hidden) {
-      if (control || starting || combo) stopControl('头显追踪或可见性丢失，已停止');
+      if (control || starting) stopControl('头显追踪或可见性丢失，已停止');
       return;
     }
     if (viewer && !placement) recenter(viewer, false);
@@ -275,6 +274,7 @@
       for (const h of Object.values(hands)) { h.engage = 0; h.state = null; }
     }
     if (settings.mode === 'preview') simulate(time);
+    if (settings.mode === 'robot' && !control && !starting && inputReady && hasControlInput()) startControl();
     send(time);
     if (viewer) renderer.draw(frame, viewer, time);
   }
@@ -327,41 +327,27 @@
     }
     if (!inputReady && Object.values(hands).every(h => !h.pad.squeeze && !h.pad.primary && !h.pad.secondary &&
         Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) < .15 && (h.pad.trigger || 0) < .05)) inputReady = true;
-    // X alone is deliberately separate from X+A arming. A mode change never
-    // carries an old grip/joystick command into the new interpretation.
+    // X only changes the interpretation of the left arm controls.
     if (!hands.left.pad.primary) jogToggleFired = false;
-    if (hands.left.pad.primary && !hands.right.pad.primary && !combo) soloXSince ??= now;
+    if (hands.left.pad.primary && !hands.right.pad.primary) soloXSince ??= now;
     else soloXSince = null;
-    if (hands.left.pad.primary && !hands.right.pad.primary && !combo && !jogToggleFired &&
+    if (hands.left.pad.primary && !hands.right.pad.primary && !jogToggleFired &&
         soloXSince !== null && now - soloXSince >= COMBO_MS) {
       jogToggleFired = true;
       if (Object.values(hands).some(h => !h.tracked || h.pad.squeeze || h.pad.secondary ||
           Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15 || (h.pad.trigger || 0) > .05)) {
         flash('先松开握把、扳机和摇杆，再单独长按 X 切换调整');
       } else {
-        jogMode = !jogMode; inputReady = false; mustRelease = true;
+        jogMode = !jogMode; inputReady = false;
         for (const h of Object.values(hands)) h.engage = 0;
         flash(jogMode ? '左臂逐关节：A 选关节，按住左握把＋左摇杆前后调整' : '已返回手部跟随；松开后重新握把对齐');
       }
     }
-    // X + A held together starts robot control.
-    const both = hands.left.pad.primary && hands.right.pad.primary;
-    if (!hands.left.pad.primary && !hands.right.pad.primary) mustRelease = false;
-    if (!both) combo = null;
-    if (both && !combo && !mustRelease) combo = {since: now, fired: false};
-    if (combo && !combo.fired && now - combo.since >= COMBO_MS) {
-      combo.fired = true;
-      if (hands.left.pad.secondary || hands.right.pad.secondary) return;
-      if (settings.mode !== 'robot') {
-        mustRelease = true; flash('预演不切换实机；退出 VR 后在页面选择实机');
-      } else if (!$('confirm').checked && !confirmInVR) {
-        confirmInVR = true; mustRelease = true;
-        flash('确认周围无人，松开 X/A 后再同时长按开启实机');
-      } else {
-        if (confirmInVR) { $('confirm').checked = true; confirmInVR = false; }
-        startControl();
-      }
-    }
+  }
+  function hasControlInput() {
+    if (hands.left.pad.secondary || hands.right.pad.secondary) return false;
+    return Object.values(hands).some(h => h.tracked &&
+      (h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15));
   }
   function buttons(side, pad, previous, now, viewer) {
     const released = key => !pad[key] && previous[key];
@@ -377,7 +363,7 @@
     }
     if (side === 'left' && pad.stickPress && !previous.stickPress) { gear = gear === 1 ? .5 : 1; flash(gear === 1 ? '底盘快档' : '底盘慢档 50%'); }
     if (side === 'right' && pad.stickPress && !previous.stickPress) { fine = !fine; flash(fine ? '手臂精细模式：位移减半' : '手臂正常比例'); }
-    if (short('primary') && !combo && !mustRelease && viewer) {
+    if (short('primary') && !hands.left.pad.primary && !hands.right.pad.primary && viewer) {
       if (jogMode) {
         if (side === 'right') {
           if (hands.left.engage || Math.abs(hands.left.pad.stickY || 0) > .15) flash('先松开左握把和左摇杆，再选关节');
@@ -609,7 +595,7 @@
     const head = preview ? '预演模式（不连机器人）' : control ? '实机控制中' : '实机控制未开启';
     g.fillText(head, 28, 52);
     g.font = '24px system-ui, sans-serif'; g.fillStyle = control ? '#86efac' : '#fbbf24';
-    const hint = preview ? '离线预演；退出 VR 后在页面选择实机' : (robotNote || '确认周围无人后长按 X+A 开启；B 急停');
+    const hint = preview ? '离线预演；退出 VR 后在页面选择实机' : (robotNote || '直接操作手柄；B 停止');
     wrapText(g, hint, 28, 90, W - 56, 30);
     g.fillStyle = '#cbd5e1'; g.font = '23px system-ui, sans-serif';
     const lines = [];
@@ -714,6 +700,6 @@
   const preview2d = $('preview-views');
   drawPreview(preview2d); previewVersion++; startPreviewWorker(); updatePreview(); setInterval(updatePreview, 200);
   window.XLeRobotVR = {hands, sim, settings, payload, drawStatus, drawPreview, displayModel, panelLayout,
-    state: () => ({control: !!control, robot, robotNote, readiness, confirmInVR, jogMode, jogJoint, inputReady,
+    state: () => ({control: !!control, starting: !!starting, robot, robotNote, readiness, jogMode, jogJoint, inputReady,
       feedbackAgeMs: feedbackAge(), previewRender:{...previewRender}, xrActive: !!xr, placement: placement ? Array.from(placement) : null})};
 })();

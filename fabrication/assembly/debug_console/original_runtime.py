@@ -183,7 +183,7 @@ class OriginalRuntime(ControlRuntime):
                 if blocked:raise ValueError('检修关节禁止开启扭矩：'+', '.join(blocked)+'；请使用“准备实机”跳过待检项')
             return super().torque(enabled,selection)
 
-    def prepare_hardware(self,confirmed,excluded=None):
+    def prepare_hardware(self,confirmed,excluded=None,profile_captured=False):
         """Explicitly latch present positions before enabling usable servos."""
         with self.io:
             self._require_not_calibrating()
@@ -192,7 +192,8 @@ class OriginalRuntime(ControlRuntime):
             excluded=excluded or {}
             if not set(excluded)<={(port,i) for port,ids in EXPECTED.items() for i in ids}:
                 raise ValueError('未知的实机准备排除项')
-            self.capture_profile();ready=[];blocked=[]
+            if not profile_captured:self.capture_profile()
+            ready=[];blocked=[]
             for port in self.report['ports']:
                 name=port['port'];p=self.session.ports[name]
                 for motor in port['motors']:

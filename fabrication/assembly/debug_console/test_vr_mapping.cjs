@@ -70,7 +70,8 @@ near(M.wrap(190), -170); near(M.wrap(-190), 170);
 // The page loads only local scripts and keeps the controls the guide describes.
 const html = fs.readFileSync(path.join(__dirname, 'platform_static/vr.html'), 'utf8');
 assert.ok(!/https?:\/\//.test(html.replace(/https:\/\/…:8770\/vr\//, '')), 'no external resources');
-for (const id of ['enter', 'stop', 'confirm', 'scale', 'ratio', 'orient', 'scheme']) assert.ok(html.includes(`id="${id}"`), id);
+for (const id of ['enter', 'stop', 'scale', 'ratio', 'orient', 'scheme']) assert.ok(html.includes(`id="${id}"`), id);
+assert.ok(!html.includes('id="confirm"'), 'manual VR does not require a safety checkbox');
 const app = fs.readFileSync(path.join(__dirname, 'platform_static/vr.js'), 'utf8');
 assert.ok(app.includes("'/api/web/vr-input'") && app.includes("mode: 'vr'"));
 assert.ok(!app.includes('AbortSignal.timeout('), 'older headset browsers lack AbortSignal.timeout');
