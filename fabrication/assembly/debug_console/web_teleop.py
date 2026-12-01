@@ -38,6 +38,9 @@ VR_MAX_GRIP_RAW_S = 400
 VR_BASE_STEP = .25
 VR_HEAD_DEADZONE = .05
 VR_JOG_RATE_DEG_S = 6.
+# User-observed physical left wrist: positive raw is opposite to clockwise.
+# Correct VR targets and their display together without changing shared settings.
+VR_ROLL_SIGNS = {'left': -1, 'right': 1}
 
 
 class WebTeleop:
@@ -108,8 +111,8 @@ class WebTeleop:
                 return None
             origin = self.display_origins.setdefault((port, i), motors[(port, i)]['position'])
             return sign * (value - origin) * r.settings.axis(port, i)['direction'] * 360 / 4096
-        def arm(port, target):
-            pose = {'pan': relative(port, 1, target, -1), 'roll': relative(port, 5, target)}
+        def arm(side, port, target):
+            pose = {'pan': relative(port, 1, target, -1), 'roll': relative(port, 5, target, VR_ROLL_SIGNS[side])}
             for i, name in ((2, 'lift'), (3, 'elbow'), (4, 'wrist'), (6, 'grip')):
                 ref, value = r.reference(port, i), raw(port, i, target)
                 if not ref or value is None:
@@ -122,7 +125,7 @@ class WebTeleop:
                 else:
                     pose[name] = ref['reference_deg'] + (value - ref['reference_raw']) * ref['direction'] * 360 / 4096
             return pose if all(v is not None and math.isfinite(v) for v in pose.values()) else None
-        arms = {side: {'measured': arm(port, False), 'target': arm(port, True)}
+        arms = {side: {'measured': arm(side, port, False), 'target': arm(side, port, True)}
                 for side, port in r.arm_ports().items()}
         return {'source': 'encoder_cache', 'sampled_at': sampled_at,
                 'age_ms': round(age_ms, 1) if age_ms is not None else None, 'arms': arms,
@@ -582,8 +585,7 @@ class WebTeleop:
             if edge:
                 reasons.append('手已超出手臂可达范围，手臂停在最远处')
             desired.update({2: to_raw(2, lift), 3: to_raw(3, elbow), 4: to_raw(4, wrist)})
-            # Positive pan/roll raw times the axis direction is "right", as on the keyboard page.
-            for i, deg in ((1, -pan), (5, roll)):
+            for i, deg in ((1, -pan), (5, roll * VR_ROLL_SIGNS[side])):
                 desired[i] = st['raw'][i] + deg * r.settings.axis(port, i)['direction'] * 4096 / 360
         limited = []
         for group in ((2, 3, 4), (1,), (5,)):

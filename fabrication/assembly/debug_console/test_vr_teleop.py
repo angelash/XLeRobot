@@ -157,9 +157,32 @@ def test_lateral_hand_turns_pan_and_roll_follows_axis_direction(vr):
     anchor = vk.anchor(*ANGLES.values())
     pan = math.degrees(math.atan2(.03, anchor['reach']))
     assert abs((goal(r, 1) - 2050) * 360 / 4096 + pan) < .3
-    assert abs((goal(r, 5) - 2050) * 360 / 4096 - 10) < .3
+    assert abs((goal(r, 5) - 2050) * 360 / 4096 + 10) < .3
     r.settings.data.setdefault('axis_overrides', {})
     vr.stop(session_id=token)
+
+
+@pytest.mark.parametrize('mapping', ['normal', 'swapped'])
+@pytest.mark.parametrize('side', ['left', 'right'])
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_vr_wrist_direction_and_feedback_use_the_physical_side(vr, mapping, side, direction):
+    r=vr.runtime
+    r.settings.data['arm_mapping']=mapping
+    port=r.arm_ports()[side]
+    r.settings.data['axis_overrides']={f'{port}:5': {'direction': direction}}
+    settings=json.loads(json.dumps(r.settings.data))
+    token=start(vr, refs=False);references(r,port=port)
+    feed=Feed(vr,token)
+    feed(3,arms={side:hand(1)},scale=1)
+    assert all(goal(r,i,port)==2050 for i in range(1,6))
+    feed(20,arms={side:hand(1,roll=10)},scale=1)
+    physical_sign=-1 if side=='left' else 1
+    assert abs((goal(r,5,port)-2050)*360/4096-10*direction*physical_sign)<.3
+    r.scan()
+    displayed=vr.pose_feedback()['arms'][side]
+    assert abs(displayed['target']['roll']-10)<.3
+    assert abs(displayed['measured']['roll']-10)<.3
+    assert r.settings.data==settings
 
 
 def test_orientation_can_be_ignored(vr):

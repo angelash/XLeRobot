@@ -29,7 +29,8 @@
   let previewWorker = null, previewBitmap = null, previewVersion = 0, previewKey = null;
   const previewRender = {worker: false, pending: false, frames: 0, drawMs: null, presentMs: null, error: null};
 
-  function newHand() { return {engage: 0, origin: null, pad: {}, since: {}, roll: 0, tracked: false, pose: null, state: null}; }
+  function newHand() { return {engage: 0, origin: null, orientationOrigin: null, relativeAngles: null,
+    pad: {}, since: {}, tracked: false, pose: null, state: null}; }
   function simArm() { return {lift: 0, elbow: 40, wrist: -30, pan: 0, roll: 0, grip: 0, anchor: null}; }
 
   // ---------- 2D page ----------
@@ -306,17 +307,18 @@
       h.pad = pad;
       // Clutch: a new grip re-anchors; releasing or losing tracking lets go.
       if (pad.squeeze && !previous.squeeze && h.tracked) {
-        const o = M.orientation(pose.transform.orientation), p = pose.transform.position;
-        h.engage = ++engageCounter; h.origin = [p.x, p.y, p.z]; h.roll = o.rollValid ? o.roll : 0;
+        const q = pose.transform.orientation, p = pose.transform.position;
+        h.engage = ++engageCounter; h.origin = [p.x, p.y, p.z];
+        h.orientationOrigin = [q.x, q.y, q.z, q.w]; h.relativeAngles = {pitch: 0, roll: 0, yaw: 0};
         if (settings.mode === 'preview') simAnchor(side);
         pulse([side], .4, 30);
       }
       if (!pad.squeeze || !h.tracked) h.engage = 0;
       if (h.engage) {
-        const p = pose.transform.position, o = M.orientation(pose.transform.orientation);
-        if (o.rollValid) h.roll = o.roll;
+        const p = pose.transform.position;
+        const o = h.relativeAngles = M.relativeOrientation(pose.transform.orientation, h.orientationOrigin, h.relativeAngles);
         const body = M.toBody([p.x - h.origin[0], p.y - h.origin[1], p.z - h.origin[2]], bodyYaw);
-        h.state = {pos: body.map(v => M.clamp(v, .99)), pitch: M.clamp(o.pitch, 180), roll: M.wrap(h.roll)};
+        h.state = {pos: body.map(v => M.clamp(v, .99)), pitch: M.clamp(o.pitch, 180), roll: M.clamp(o.roll, 180)};
       } else h.state = null;
       buttons(side, pad, previous, now, viewer);
     }
@@ -614,9 +616,9 @@
       }
     }
     const trackedHands = ['left','right'].filter(s => hands[s].tracked && hands[s].pose);
-    if (trackedHands.length) lines.push('手柄姿态 ' + trackedHands.map(s => {
-      const o = M.orientation(hands[s].pose.transform.orientation);
-      return `${s === 'left' ? '左' : '右'} 俯仰${o.pitch.toFixed(0)}°／旋转${o.rollValid ? o.roll.toFixed(0)+'°' : '—'}`;
+    if (trackedHands.length) lines.push('握把姿态变化 ' + trackedHands.map(s => {
+      const o = hands[s].state;
+      return `${s === 'left' ? '左' : '右'} ` + (o ? `俯仰${o.pitch.toFixed(0)}°／旋转${o.roll.toFixed(0)}°` : '未接合');
     }).join('　'));
     if (!preview) {
       for (const key of ['head', 'base']) {

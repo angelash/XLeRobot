@@ -67,6 +67,40 @@ near(clockwise.roll, 20); assert.ok(clockwise.rollValid);
 assert.strictEqual(M.orientation(about([1, 0, 0], 1.45)).rollValid, false);
 near(M.wrap(190), -170); near(M.wrap(-190), 170);
 
+// Lifting through vertical is pitch, not a sudden half turn of the wrist.
+let previous={pitch:0,roll:0,yaw:0};
+for(const degrees of [0,30,70,84,87,89,90,91,93,96,105,130,170]){
+  previous=M.relativeOrientation(about([1,0,0],degrees*Math.PI/180),[0,0,0,1],previous);
+  near(previous.pitch,degrees);near(previous.roll,0);near(previous.yaw,0);
+}
+const multiply=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+  a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+  a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
+  a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+previous={pitch:0,roll:0,yaw:0};
+for(const degrees of [0,30,70,84,87,89,90,91,93,96,110]){
+  const q=multiply(turn(Math.PI/6),multiply(about([1,0,0],degrees*Math.PI/180),about([0,0,-1],Math.PI/9)));
+  previous=M.relativeOrientation(q,[0,0,0,1],previous);
+  near(previous.pitch,degrees);near(previous.roll,20);near(previous.yaw,30);
+}
+const grip=multiply(turn(.8),multiply(about([1,0,0],1.2),about([0,0,-1],.5)));
+const neutral=M.relativeOrientation(grip,grip);near(neutral.pitch,0);near(neutral.roll,0);
+const twisted=M.relativeOrientation(multiply(grip,about([0,0,-1],Math.PI/3)),grip);
+near(twisted.pitch,0);near(twisted.roll,60);
+near(M.relativeOrientation(grip.map(v=>-v),grip).roll,0);
+// Yaw alone must not turn into pitch, including after pointing backwards.
+previous={pitch:0,roll:0,yaw:0};
+for(const degrees of [0,45,80,95,130,170]){
+  previous=M.relativeOrientation(turn(degrees*Math.PI/180),[0,0,0,1],previous);
+  near(previous.pitch,0);near(previous.roll,0);
+}
+// The roll branch stays continuous at the angle representation boundary.
+previous={pitch:0,roll:0,yaw:0};
+for(const degrees of [0,60,120,170,179,181,190]){
+  previous=M.relativeOrientation(about([0,0,-1],degrees*Math.PI/180),[0,0,0,1],previous);
+  near(previous.roll,degrees);near(previous.pitch,0);
+}
+
 // The page loads only local scripts and keeps the controls the guide describes.
 const html = fs.readFileSync(path.join(__dirname, 'platform_static/vr.html'), 'utf8');
 assert.ok(!/https?:\/\//.test(html.replace(/https:\/\/…:8770\/vr\//, '')), 'no external resources');

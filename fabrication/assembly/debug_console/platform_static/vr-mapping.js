@@ -96,6 +96,36 @@
     const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
     return {pitch,roll:-Math.atan2(dot(x,u0),dot(x,r0))*DEG,rollValid:true};
   }
+  // Track rotation from the grip pose. Choose the continuous Y-X-Z branch
+  // instead of turning a hand raised past vertical into a 180-degree roll.
+  function relativeOrientation(q,reference,previous={pitch:0,roll:0,yaw:0}){
+    const unit=o=>{const a=quat(o),n=Math.hypot(...a);return a.map(v=>v/n);};
+    const mul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+      a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+      a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
+      a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+    const a=unit(reference),b=unit(q),r=mul([-a[0],-a[1],-a[2],a[3]],b);
+    const f=rotate(r,[0,0,-1]),x=rotate(r,[1,0,0]),horizontal=Math.hypot(f[0],f[2]);
+    const near=(v,key)=>(previous[key]||0)+wrap(v-(previous[key]||0));
+    if(horizontal<.08){
+      // Heading is indeterminate at the pole. Retain its previous value and
+      // recover pitch/roll from the other two axes until the hand leaves it.
+      const yaw=previous.yaw||0,s=Math.sin(-yaw*RAD/2),c=Math.cos(-yaw*RAD/2);
+      const local=mul([0,s,0,c],r),forward=rotate(local,[0,0,-1]),right=rotate(local,[1,0,0]);
+      const pitch=near(Math.atan2(forward[1],-forward[2])*DEG,'pitch');
+      const roll=near(Math.atan2(-right[2]/Math.sin(pitch*RAD),right[0])*DEG,'roll');
+      return {pitch,roll,yaw};
+    }
+    const pitch=Math.asin(Math.max(-1,Math.min(1,f[1])))*DEG,yaw=Math.atan2(-f[0],-f[2])*DEG;
+    const right=[-f[2]/horizontal,0,f[0]/horizontal];
+    const up=[right[1]*f[2]-right[2]*f[1],right[2]*f[0]-right[0]*f[2],right[0]*f[1]-right[1]*f[0]];
+    const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+    const roll=-Math.atan2(dot(x,up),dot(x,right))*DEG;
+    const candidates=[{pitch,roll,yaw},{pitch:pitch>=0?180-pitch:-180-pitch,roll:roll+180,yaw:yaw+180}]
+      .map(v=>Object.fromEntries(Object.entries(v).map(([key,value])=>[key,near(value,key)])));
+    const cost=v=>['pitch','roll','yaw'].reduce((s,k)=>s+(v[k]-(previous[k]||0))**2,0);
+    return cost(candidates[0])<=cost(candidates[1])?candidates[0]:candidates[1];
+  }
   function clamp(v,limit){return Math.max(-limit,Math.min(limit,v));}
 
   // Shared 3D arm skeleton for the three schematic views. Body coordinates are
@@ -118,7 +148,7 @@
   }
 
   const api={SCHEMES,PSI_OFFSET,TOOL,PAN_OFFSET,forward,inverse,anchor,follow,jawPoint,wrap,
-             deadzone,readPad,drive,head,rotate,yaw,toBody,orientation,clamp,armPoints,project};
+             deadzone,readPad,drive,head,rotate,yaw,toBody,orientation,relativeOrientation,clamp,armPoints,project};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.VRMapping=api;
 })(typeof self!=='undefined'?self:this);

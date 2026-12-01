@@ -79,6 +79,22 @@ async function arm(p) {
 }
 
 const tests = {
+  async 'raising a gripped hand through vertical never injects a half-turn roll'() {
+    const p=await page();await arm(p);
+    const setPitch=degrees=>{const a=degrees*Math.PI/180/2;p.viewer.transform.orientation={x:Math.sin(a),y:0,z:0,w:Math.cos(a)};};
+    setPitch(70);p.button('left',1,true);await p.frame(1700);
+    let time=1800;
+    for(const degrees of [75,85,89,90,91,100,110]){
+      setPitch(degrees);await p.frame(time);time+=100;
+      const hand=p.api.payload().arms.left;
+      assert.ok(Math.abs(hand.pitch-(degrees-70))<1e-6);
+      assert.ok(Math.abs(hand.roll)<1e-6);
+    }
+    p.button('left',1,false);await p.frame(time);
+    p.button('left',1,true);await p.frame(time+100);
+    assert.ok(Math.abs(p.api.payload().arms.left.pitch)<1e-6);
+    assert.ok(Math.abs(p.api.payload().arms.left.roll)<1e-6);
+  },
   async 'a stick directly opens live control without checkbox or unlock gesture'() {
     const p = await page();
     await p.frame(0); assert.equal(p.calls.length, 0);
