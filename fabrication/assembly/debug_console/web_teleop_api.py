@@ -93,7 +93,7 @@ def install(app, runtime):
     def start(payload: Start):
         try:
             return channel().start(payload.confirmed, payload.mode)
-        except ValueError as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post('/api/web/input')

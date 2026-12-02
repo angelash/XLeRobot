@@ -104,6 +104,17 @@ def test_manual_vr_start_has_no_confirmation_gate_and_captures_profile_once(vr, 
                 assert word(reg, 42) == word(reg, 56)
 
 
+def test_hardware_preparation_failure_explains_the_motor_and_register(vr, monkeypatch):
+    def rejected(*args,**kwargs):
+        raise RuntimeError('ID 1 写入地址 40 未收到确认，寄存器回读也未确认')
+    monkeypatch.setattr(vr.runtime,'prepare_hardware',rejected)
+    app=FastAPI();install(app,lambda:vr.runtime)
+    response=TestClient(app).post('/api/web/start',json={'mode':'vr'})
+    assert response.status_code==409
+    assert 'ID 1' in response.json()['detail'] and '40' in response.json()['detail']
+    assert not vr.active
+
+
 def test_hand_forward_moves_jaw_forward_by_ratio_and_keeps_tool_pitch(vr):
     token = start(vr); feed = Feed(vr, token); r = vr.runtime
     feed(arms={'left': hand(1)}, scale=1)
@@ -318,6 +329,37 @@ def test_lease_expiry_and_pad_input_end_vr_session(vr):
     Feed(vr, token)(head=(1., 0.), scale=1)
     assert vr.runtime.native_pad_event(pad(buttons=(0,)))
     assert not vr.active
+
+
+def test_delayed_disconnected_xbox_sample_does_not_enqueue_a_vr_stop(vr):
+    token=start(vr);r=vr.runtime;jobs=[]
+    r.native_menu.spawn=jobs.append
+    # Models a sample already dispatched before web_control.active changed.
+    assert r.native_menu.sample({'connected':False})
+    assert not jobs and vr.active and r.controller['controller']=='online'
+    Feed(vr,token)(head=(.1,0))
+    assert vr.active
+
+
+def test_already_queued_xbox_stop_preserves_a_newer_vr_session(vr):
+    token=start(vr);r=vr.runtime
+    r.native_menu.busy='stopping'
+    r.native_menu._work('stopping','手柄断开，已结束接管；重新连接后按Menu开始')
+    assert vr.active and r.controller['controller']=='online' and not r.controller['paused']
+    Feed(vr,token)(head=(.1,0))
+    assert vr.active and r.native_menu.busy is None
+
+
+def test_xinput_reader_failure_cannot_pause_vr_control(vr, monkeypatch):
+    from fabrication.assembly.debug_console import gamepad_input
+    token=start(vr);r=vr.runtime
+    class BrokenReader:
+        def read(self):
+            r.stop_event.set()
+            raise OSError('generated XInput reader failure')
+    monkeypatch.setattr(gamepad_input,'XboxReader',BrokenReader)
+    r._pad_loop()
+    assert vr.active and r.controller['controller']=='online' and not r.controller['paused']
 
 
 def test_sequence_and_range_validation(vr):

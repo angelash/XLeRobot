@@ -8,6 +8,7 @@ the present position and writes that position back as the goal.
 from __future__ import annotations
 
 import json
+from collections import deque
 import threading
 import time
 from pathlib import Path
@@ -26,6 +27,14 @@ POSITION_P = 12
 POSITION_I = 0
 POSITION_D = 32
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence" / "2026-10-28"
+_WRITE_READBACKS = deque(maxlen=32)
+_WRITE_READBACK_LOCK = threading.Lock()
+
+
+def write_readback_status():
+    """Bounded evidence of missing ACKs confirmed by an exact register READ."""
+    with _WRITE_READBACK_LOCK:
+        return [dict(event) for event in _WRITE_READBACKS]
 
 
 def checksum(body: list[int]) -> int:
@@ -82,7 +91,19 @@ def write_register(port: serial.Serial, motor_id: int, address: int, value: int,
     else:
         raise ValueError("unsupported register length")
     reply = exchange(port, motor_id, 3, params)
-    if reply is None or reply["error"] != 0:
+    if reply is None:
+        # A timed-out WRITE can already have reached the servo. Confirm the
+        # exact bytes with a fresh READ; never replay a potentially applied goal.
+        check = exchange(port, motor_id, 2, [address, length])
+        if check is not None and check['error'] == 0 and check['data'] == params[1:]:
+            with _WRITE_READBACK_LOCK:
+                _WRITE_READBACKS.append({'at': time.time(), 'port': getattr(port, 'port', None),
+                    'id': motor_id, 'address': address, 'length': length,
+                    'value': int.from_bytes(bytes(params[1:]), 'little'),
+                    'confirmation': 'exact_register_read_after_missing_ack'})
+            return
+        raise RuntimeError(f"ID {motor_id} 写入地址 {address} 未收到确认，寄存器回读也未确认")
+    if reply["error"] != 0:
         raise RuntimeError(f"ID {motor_id} 写入地址 {address} 失败")
 
 

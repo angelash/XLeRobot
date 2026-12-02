@@ -88,7 +88,8 @@ class NativeMenuControl:
                 self.cancelled = True
                 if self.busy == 'starting':
                     self.error = '手柄断开，启动已取消'
-                elif not self.busy and r.controller['controller'] == 'online':
+                elif (not self.busy and r.controller['controller'] == 'online'
+                      and getattr(r,'control_profile',None) != 'web'):
                     self._launch('stopping', '手柄断开，已结束接管；重新连接后按Menu开始')
                 return True
             edge = self.released and menu and self.last_menu is False
@@ -145,6 +146,12 @@ class NativeMenuControl:
         try:
             with r.io:
                 if action == 'stopping':
+                    # The classification can precede a slow preparation. A
+                    # delayed Xbox stop must not end a newer browser session.
+                    if getattr(r,'control_profile',None) == 'web':
+                        self.owns_session = False
+                        reason = '已丢弃旧手柄停止事件；网页控制会话保持'
+                        return
                     r._stop(reason)
                     self.owns_session = False
                 else:

@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from .torque_control import TorqueSession, EXPECTED, read_registers, word, write_register
+from .torque_control import TorqueSession, EXPECTED, read_registers, word, write_register, write_readback_status
 from .serial_identity import EXPECTED_SERIALS, resolve_ports
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -460,7 +460,8 @@ class ControlRuntime:
                     if not handled and self.controller['controller']=='online':self.process_input(raw)
             except Exception as exc:
                 with self.io:
-                    if self.controller['controller']=='online':self._pause('手柄输入异常：'+str(exc))
+                    if self.controller['controller']=='online' and getattr(self,'control_profile',None)!='web':
+                        self._pause('手柄输入异常：'+str(exc))
                 self.gamepad={'connected':False,'devices':[],'error':str(exc),'buttons':[],'axes':[],'hat':[0,0]}
                 publish=getattr(self,'publish_operator_state',None)
                 if publish:publish()
@@ -505,6 +506,7 @@ class ControlRuntime:
                 notice=self.notice,last_command=self.last_command,
                 joints=[{'port':p,'id':i,**v} for (p,i),v in self.envelopes.items()],
                 settings={'step_raw':self.step_raw,'speed_raw':self.speed_raw,'session_limit':96},
+                serial_write_readbacks=write_readback_status(),
                 input_age_ms=round((time.monotonic()-self.pad_time)*1000) if self.pad_time else None)
             return result
 

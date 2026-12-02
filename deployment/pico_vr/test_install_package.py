@@ -23,6 +23,7 @@ public class TestPython {
     public static int Main(string[] args) {
         string scenario = Environment.GetEnvironmentVariable("XLE_VR_TEST_SCENARIO");
         if (args.Length > 0 && args[0] == "-m") {
+            if (scenario == "regression-no-output") return 3;
             Console.WriteLine("Scripted sandbox regression");
             return scenario == "regression-fail" ? 3 : 0;
         }
@@ -190,12 +191,21 @@ def test_interrupted_copy_restores_overwritten_or_new_file_without_restart(sandb
     assert not (repo / 'service-calls.txt').exists()
 
 
-def test_failed_regression_restores_files_network_and_tls_without_restart(sandbox):
+@pytest.mark.parametrize('scenario', ['regression-fail', 'regression-no-output'])
+def test_failed_regression_restores_files_network_and_tls_without_restart(sandbox, scenario):
     repo, _, _, _ = sandbox; before = snapshot(repo)
-    result = install(sandbox, scenario='regression-fail', controller=True)
+    result = install(sandbox, scenario=scenario, controller=True)
     assert result.returncode != 0 and 'Vehicle regression tests failed' in result.stdout
     assert snapshot(repo) == before
     assert not (repo / 'service-calls.txt').exists()
+    runs = list((repo / '.local-deploy').glob('pico-vr-install-*'))
+    assert len(runs) == 1
+    receipt = json.loads((runs[0] / 'tests-exit.json').read_text(encoding='utf-8-sig'))
+    assert receipt['exit_code'] == 3 and receipt['exit_hex'] == '0x00000003'
+    assert 'exit=3' in result.stdout
+    assert (runs[0] / 'tests.txt').is_file()
+    if scenario == 'regression-no-output':
+        assert receipt['output_bytes'] == 0
 
 
 def test_failed_https_restarts_previous_controller_only_after_attempted_restart(sandbox):

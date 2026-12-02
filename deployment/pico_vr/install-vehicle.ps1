@@ -171,11 +171,22 @@ try {
         Push-Location $Repo
         try {
             $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+            $testOutput = Join-Path $run 'tests.txt'
+            # Keep a receipt even if Windows cannot initialise the native
+            # interpreter and it exits before pytest prints anything.
+            [System.IO.File]::WriteAllText($testOutput, '')
             & $python -m pytest -q -p no:cacheprovider `
                 fabrication/assembly/debug_console/test_vr_teleop.py fabrication/assembly/debug_console/test_web_teleop.py `
                 fabrication/assembly/debug_console/test_studio_tls.py fabrication/assembly/debug_console/test_platform.py `
-                fabrication/assembly/debug_console/test_original_teleop.py *>&1 | Tee-Object -FilePath (Join-Path $run 'tests.txt') | Select-Object -Last 3 | ForEach-Object { Log $_ }
-            if ($LASTEXITCODE -ne 0) { throw 'Vehicle regression tests failed' }
+                fabrication/assembly/debug_console/test_original_teleop.py fabrication/assembly/debug_console/test_control_runtime.py `
+                fabrication/assembly/debug_console/test_write_confirmation.py *>&1 | Tee-Object -FilePath $testOutput | Select-Object -Last 3 | ForEach-Object { Log $_ }
+            $testExit = [int]$LASTEXITCODE
+            $exitHex = '0x{0:X8}' -f [BitConverter]::ToUInt32([BitConverter]::GetBytes($testExit), 0)
+            $testReceipt = [ordered]@{at=(Get-Date -Format o);exit_code=$testExit;exit_hex=$exitHex;
+                output_bytes=(Get-Item -LiteralPath $testOutput).Length}
+            [System.IO.File]::WriteAllText((Join-Path $run 'tests-exit.json'), ($testReceipt | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+            Log ("Vehicle test process exit=$testExit ($exitHex), output=$($testReceipt.output_bytes) bytes")
+            if ($testExit -ne 0) { throw "Vehicle regression tests failed (exit=$testExit, $exitHex); inspect tests-exit.json and tests.txt" }
         } finally { Pop-Location }
     }
     Restart-Services $RestartController.IsPresent
