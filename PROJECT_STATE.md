@@ -2173,3 +2173,8 @@ status: active
 - **PICO软件资产更新（本地系统核验）**：原签名升级同一PA7N10MGHB171743W设备的`io.xlerobot.vrlauncher`至versionCode=2／versionName=1.1，每次打开附唯一open参数；本轮未启动APK或清数据。ADB安装成功并拉回已安装base.apk，其SHA-256与构建一致为`9f17986ff88b29712d17929c430105c79d42e7c5241c12ca2809a7b6743fecb4`，设备lastUpdateTime=2026-12-07 18:13:13。此次启动入口升级与日后普通网页发布分开，日后网页更新不需重装APK。私有证据`.local-deploy/pico-vr-update-20261207/`；车载部署和头显运行版本另追加实读结果。
 - **车载发布／独立复查（本地系统核验）**：内容版本`b13202d1980f836e`，16项载荷按准确旧SHA备份安装；车载213项回归通过、1项跳过、1项既有依赖警告，仅重启8770，8765 PID66492保持。独立SSH复连及工作端CA HTTPS核对版本API、渲染HTML和7项静态资源；16颗扭矩／模式／限位／偏移及姿态、双轮零目标、网络字节／TLS／标定／地图／原hold及两份dirty保护源码保持，三路相机新帧通过。首次维护预检因保持中轮速50／32818而退出、未安装；保留失败后采用服务维护的有界新遥测／幅值／编码器稳定核验，未更改产品停车或运动保护。最后完整telemetry_ready=true，原torque-off停车定义仍false，不为此卸力。
 - **头显实际运行核验（本地系统核验）**：确认准确自有tab1无控制／启动／VR及手柄输入、实际web inactive后首次刷新。PICO版本meta与运行updates.current/latest均为`b13202d1980f836e`、无pending或error，显示“已是最新”；6脚本及CSS统一版本参数，8项CA HTTPS响应与源／渲染HTML匹配，额外读取已编译6脚本SHA一致。左右按键Canvas均512×384、非空像素23676／23760，600毫秒单键契约及Worker实际出帧无错误；未代进入VR或确认边界。全轮控制POST／实机动作0，真实佩戴和机械动作仍独立验收。详见[页面更新报告](docs/autonomy/VR_PAGE_UPDATES_20261207_ZH.md)。
+
+### 2026-12-07（续）用户要求笔记本休眠
+
+- **用户指示／执行**：“笔记本休眠”。先暂停全部继续工作，沿原入口请求停止探索、controller／web、agent／servo、journal、感知、双手机及相机读取，保存最小交接后请求Windows休眠；不卸力、不回零、不清原hold。停止后任务inactive=true；本次wheel_zero_targets=false、稳定窗未取得，缺少完整当前停车证据，不据此宣称已验证停车，也不借用此前VR发布的16颗读回当作本次实时证据。
+- **电源证据／交接（本地系统核验）**：21:43:36+08:00实际收到`WINDOWS_HIBERNATE_PROCESS_STARTED`、shutdown进程64808，SSH退出0；21:44:09工作端有界检查22／8765／8770均不可达。休眠请求已发出并随后离线，尚未回读Windows转换事件或shutdown退出码，恢复后读取车载`D:/Robot/FieldTests/20261207/user-sleep-01/handoff.json`及`hibernate.json`。工作端交接`.local-deploy/user-sleep-20261207/`及VR发布目录`USER_PAUSE.json`已持久暂停；没有新明确继续指示不唤醒、不恢复任务。后续只在工作端记录，车载台账同步留到下次授权恢复。
