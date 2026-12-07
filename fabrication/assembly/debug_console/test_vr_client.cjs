@@ -66,9 +66,9 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
         getPose: () => ({transform})});
       await settle();
     },
-    button(side, index, pressed) { Object.assign(inputs[side === 'left' ? 0 : 1].gamepad.buttons[index],
+    button(side, index, pressed) { Object.assign(inputs.find(source=>source.handedness===side).gamepad.buttons[index],
       {pressed, value: pressed ? 1 : 0}); },
-    stick(side, x, y) { inputs[side === 'left' ? 0 : 1].gamepad.axes = [0, 0, x, y]; },
+    stick(side, x, y) { inputs.find(source=>source.handedness===side).gamepad.axes = [0, 0, x, y]; },
     resolveStart: async () => { resolveStart(); await settle(); },
   };
 }
@@ -89,49 +89,55 @@ const tests = {
     }
     assert.deepEqual(values,[1,2,3,4,5,.5]);
   },
-  async 'home combination addresses one arm, preserves its gripper and does not change gear'() {
+  async 'holding only X or A returns its own arm without a thumbstick press'() {
     const p=await page(); await arm(p);
     const scale=p.api.settings.scale;
-    p.button('left',4,true);p.button('left',3,true);await p.frame(1700);
+    p.button('left',4,true);await p.frame(1700);
+    assert.equal(p.api.payload().home.left,undefined);
+    await p.frame(2300);
     const input=p.api.payload();
     assert.equal(input.home.left,true);assert.equal(input.home.right,undefined);
     assert.equal(input.arms.left,null);assert.equal(input.grip.left,null);
     assert.ok(input.base.every(x=>x===0));assert.equal(input.scale,scale);
     await p.frame(3500);assert.equal(p.api.state().jogMode,false);
-    p.button('left',4,false);p.button('left',3,false);await p.frame(3600);
+    p.button('left',4,false);await p.frame(3600);
     assert.equal(p.api.payload().home.left,undefined);
-    p.button('right',4,true);p.button('right',3,true);await p.frame(3700);
+    p.button('right',4,true);await p.frame(3700);await p.frame(4300);
     assert.equal(p.api.payload().home.right,true);
     assert.equal(p.api.payload().grip.right,null);
-    p.button('right',5,true);await p.frame(3800);
+    p.button('right',5,true);await p.frame(4400);
     assert.equal(p.api.state().control,false);
   },
-  async 'home chord accepts either press order without accidentally selecting a higher speed'() {
+  async 'a short X tap toggles joint mode while a long X hold never toggles it on release'() {
     const p=await page({preview:true});await p.frame(0);
-    p.button('left',3,true);await p.frame(100);
-    p.button('left',4,true);await p.frame(200);
+    p.button('left',4,true);await p.frame(100);
+    p.button('left',4,false);await p.frame(200);
+    assert.equal(p.api.state().jogMode,true);await p.frame(250);
+    p.button('left',4,true);await p.frame(300);await p.frame(900);
     assert.equal(p.api.payload().home.left,true);
-    p.button('left',4,false);await p.frame(300);
-    p.button('left',3,false);await p.frame(400);
-    assert.equal(p.api.settings.scale,.5);
+    p.button('left',4,false);await p.frame(1000);
+    assert.equal(p.api.state().jogMode,true);assert.equal(p.api.settings.scale,.5);
+    p.button('left',4,true);await p.frame(1100);
+    p.button('left',4,false);await p.frame(1200);
+    assert.equal(p.api.state().jogMode,false);
   },
-  async 'tracking loss cancels a home action until that hand releases the old chord'() {
+  async 'tracking loss cancels a home action until that hand releases the old button'() {
     const p=await page();await arm(p);
-    p.button('left',4,true);p.button('left',3,true);await p.frame(1700);
+    p.button('left',4,true);await p.frame(1700);await p.frame(2300);
     assert.equal(p.api.payload().home.left,true);
-    const hand=p.session.inputSources.shift();await p.frame(1800);
+    const hand=p.session.inputSources.shift();await p.frame(2400);
     assert.equal(p.api.payload().home.left,undefined);
-    p.session.inputSources.unshift(hand);await p.frame(1900);
+    p.session.inputSources.unshift(hand);await p.frame(2500);await p.frame(3200);
     assert.equal(p.api.payload().home.left,undefined);
-    p.button('left',4,false);p.button('left',3,false);await p.frame(2000);
-    p.button('left',4,true);p.button('left',3,true);await p.frame(2100);
+    p.button('left',4,false);await p.frame(3300);
+    p.button('left',4,true);await p.frame(3400);await p.frame(4000);
     assert.equal(p.api.payload().home.left,true);
   },
   async 'offline home animation folds the selected arm without moving the other arm or gripper'() {
     const p=await page({preview:true});await p.frame(0);
     p.api.sim.left.grip=.6;
     const right=JSON.stringify(p.api.sim.right);
-    p.button('left',4,true);p.button('left',3,true);
+    p.button('left',4,true);
     for(let i=1;i<160;i++)await p.frame(i*100);
     for(const [key,value] of Object.entries(C.HOME))assert.ok(Math.abs(p.api.sim.left[key]-value)<.01);
     assert.equal(p.api.sim.left.grip,.6);assert.equal(JSON.stringify(p.api.sim.right),right);
@@ -142,6 +148,51 @@ const tests = {
     p.api.drawControllerGuides();
     assert.ok(p.drawn.includes('X')&&p.drawn.includes('Y')&&p.drawn.includes('A')&&p.drawn.includes('B'));
     assert.equal(C.labels('left').primary,'X');assert.equal(C.labels('right').secondary,'B');
+    assert.ok(p.drawn.includes('长按 X：回正左臂 · 松开保持'));
+    assert.ok(p.drawn.includes('长按 A：回正右臂 · 松开保持'));
+    assert.ok(!p.drawn.some(s=>s.includes('组合键')||s.includes('同侧摇杆按下')));
+  },
+  async 'holding A starts only the right arm with one tracked controller and stops on release'() {
+    const p=await page();p.session.inputSources.shift();await p.frame(0);
+    p.button('right',4,true);await p.frame(100);await p.frame(699);
+    assert.equal(p.api.state().control,false);
+    await p.frame(700);
+    assert.equal(p.api.state().control,true);assert.equal(p.api.payload().home.right,true);
+    assert.equal(p.api.payload().home.left,undefined);
+    p.button('right',4,false);await p.frame(800);
+    assert.equal(p.api.payload().home.right,undefined);
+    assert.equal(p.api.state().jogMode,false);
+  },
+  async 'a brief A tap does not start robot motion or home'() {
+    const p=await page();await p.frame(0);
+    p.button('right',4,true);await p.frame(100);
+    p.button('right',4,false);await p.frame(300);
+    assert.equal(p.calls.length,0);assert.equal(p.api.state().jogMode,false);
+  },
+  async 'a primary button held at XR entry cannot start home until released and pressed again'() {
+    const p=await page();p.button('left',4,true);await p.frame(0);await p.frame(800);
+    assert.equal(p.calls.length,0);assert.equal(p.api.payload().home,undefined);
+    p.button('left',4,false);await p.frame(900);
+    p.button('left',4,true);await p.frame(1000);await p.frame(1600);
+    assert.equal(p.api.payload().home.left,true);
+  },
+  async 'a single tracked left controller can select joint mode with a short X tap'() {
+    const p=await page();p.session.inputSources.pop();await p.frame(0);
+    p.button('left',4,true);await p.frame(100);
+    p.button('left',4,false);await p.frame(200);
+    assert.equal(p.api.state().jogMode,true);assert.equal(p.calls.length,0);
+  },
+  async 'B cancels single-button home and a still-held X cannot restart it'() {
+    const p=await page();await p.frame(0);
+    p.button('left',4,true);await p.frame(100);await p.frame(700);
+    assert.equal(p.api.payload().home.left,true);
+    p.button('right',5,true);await p.frame(800);
+    assert.equal(p.api.state().control,false);assert.equal(p.api.payload().home,undefined);
+    p.button('right',5,false);await p.frame(900);await p.frame(1800);
+    assert.equal(p.api.state().control,false);assert.equal(p.api.payload().home,undefined);
+    p.button('left',4,false);await p.frame(1900);
+    p.button('left',4,true);await p.frame(2000);await p.frame(2600);
+    assert.equal(p.api.payload().home.left,true);
   },
   async 'raising a gripped hand through vertical never injects a half-turn roll'() {
     const p=await page();await arm(p);
@@ -309,7 +360,8 @@ const tests = {
   async 'left joint adjustment requires a new grip and mutes base and hand following'() {
     const p = await page(); await arm(p);
     p.button('left', 4, false); p.button('right', 4, false); await p.frame(1700);
-    p.button('left', 4, true); await p.frame(1800); await p.frame(3400);
+    p.button('left', 4, true); await p.frame(1800);
+    p.button('left', 4, false); await p.frame(1900);
     assert.equal(p.api.state().jogMode, true);
     p.button('left', 4, false); await p.frame(3500);
     p.stick('left', 0, -1); await p.frame(3600);
@@ -338,10 +390,11 @@ const tests = {
     p.stick('right', 0, -1); await p.frame(2100);
     assert.equal(p.api.payload().head[1], 1);
   },
-  async 'X+A has no unlock or mode-switch action'() {
+  async 'X and A hold independently request each arm and never switch mode or require an unlock'() {
     const p=await page();await p.frame(0);
     p.button('left',4,true);p.button('right',4,true);await p.frame(100);await p.frame(1800);
-    assert.equal(p.calls.length,0);assert.equal(p.api.state().control,false);
+    assert.equal(p.api.state().control,true);
+    assert.equal(p.api.payload().home.left,true);assert.equal(p.api.payload().home.right,true);
     assert.equal(p.api.settings.mode,'robot');assert.equal(p.api.state().jogMode,false);
   },
 

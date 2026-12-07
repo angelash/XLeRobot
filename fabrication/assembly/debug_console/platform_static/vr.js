@@ -5,7 +5,7 @@
 // stops renewing the 650 ms lease and the robot stops by itself.
 (() => {
   const M = window.VRMapping, Model = window.VRModel, C = window.VRControls, $ = id => document.getElementById(id);
-  const SEND_MS = 50, COMBO_MS = 1500, SHORT_MS = 600;
+  const SEND_MS = 50, SHORT_MS = C.HOME_HOLD_MS;
   const CAMERAS = {head: 0, left: 2, right: 1};
   const JOINTS = {1: '肩水平', 2: '肩抬升', 3: '肘', 4: '腕俯仰', 5: '腕旋转'};
   const JOG_ORDER = [2, 3, 4, 1, 5];
@@ -20,7 +20,7 @@
   let inFlight = false, lastSent = 0, rtt = null, robot = null, robotNote = '未开启';
   let bodyYaw = 0, placement = null, fine = false, engageCounter = 0;
   let readiness = null, frameTime = null, screenAdjusted = false;
-  let jogMode = false, jogJoint = 2, jogToggleFired = false, soloXSince = null, inputReady = true;
+  let jogMode = false, jogJoint = 2, inputReady = true;
   const hands = {left: newHand(), right: newHand()};
   const sim = {left: simArm(), right: simArm(), head: [0, 0], base: [0, 0, 0]};
   const liveModel = {left: null, right: null, head: [0, 0], base: [0, 0, 0], measured: {}};
@@ -31,7 +31,7 @@
   const previewRender = {worker: false, pending: false, frames: 0, drawMs: null, presentMs: null, error: null};
 
   function newHand() { return {engage: 0, origin: null, orientationOrigin: null, relativeAngles: null,
-    pad: {}, since: {}, tracked: false, pose: null, state: null, homeUsed: false, homeBlocked: false}; }
+    pad: {}, since: {}, tracked: false, pose: null, state: null, homeUsed: false, homeBlocked: false, homeActive: false}; }
   function simArm() { return {lift: 0, elbow: 40, wrist: -30, pan: 0, roll: 0, grip: 0, anchor: null}; }
 
   // ---------- 2D page ----------
@@ -190,7 +190,7 @@
   function stopControl(reason) {
     const id = control?.id || null; control = null;
     starting = null; inputReady = false;
-    for (const h of Object.values(hands)) h.engage = 0;
+    for (const h of Object.values(hands)) { h.engage = 0; h.homeActive = false; }
     robotNote = reason;
     if (id) post('/api/web/stop', {session_id: id}, {keepalive: true}).then(d => {
       robot = d; acceptFeedback(d.vr?.feedback);
@@ -200,21 +200,23 @@
   }
   function payload() {
     const arms = {}, grip = {}, home = {};
+    const homePending = Object.values(hands).some(h => h.tracked && h.pad.primary);
     for (const side of ['left', 'right']) {
       const h = hands[side];
       arms[side] = h.engage && h.state ? {engage: h.engage, pos: h.state.pos, pitch: h.state.pitch, roll: h.state.roll, orient: settings.orient} : null;
       // Missing tracking is unknown input, never a synthetic trigger release.
       grip[side] = h.tracked ? (h.pad.trigger ?? 0) : null;
-      if (h.tracked && !h.homeBlocked && C.homeHeld(h.pad)) { home[side] = true; arms[side] = null; grip[side] = null; }
+      if (h.tracked && h.pad.primary) { arms[side] = null; grip[side] = null; }
+      if (h.homeActive) home[side] = true;
     }
     if (hands.left.pad.secondary || !inputReady) return {base: [0, 0], head: [0, 0], arms: {left: null, right: null},
       grip: {left: null, right: null}, jog: null, scale: settings.scale, ratio: settings.ratio};
-    if (jogMode && !Object.keys(home).length) return {base: [0, 0], head: M.head(hands.right.pad.stickX, hands.right.pad.stickY),
+    if (jogMode && !homePending) return {base: [0, 0], head: M.head(hands.right.pad.stickX, hands.right.pad.stickY),
       arms: {left: null, right: null}, grip: {left: null, right: null},
       jog: hands.left.engage && hands.left.tracked ? {side: 'left', joint: jogJoint,
         value: -M.deadzone(hands.left.pad.stickY), engage: hands.left.engage} : null,
       scale: settings.scale, ratio: settings.ratio};
-    return {base: Object.keys(home).length ? [0, 0] : M.drive(hands.left.pad.stickX, hands.left.pad.stickY),
+    return {base: homePending ? [0, 0] : M.drive(hands.left.pad.stickX, hands.left.pad.stickY),
       head: M.head(hands.right.pad.stickX, hands.right.pad.stickY), arms, grip,
       home, scale: settings.scale, ratio: Math.max(.25, settings.ratio * (fine ? .5 : 1))};
   }
@@ -328,14 +330,16 @@
       lastPads[side] = pad.pressed;
       const pose = source.gripSpace && frame.getPose(source.gripSpace, refSpace);
       h.tracked = !!pose && !pose.emulatedPosition; h.pose = pose; h.source = source;
-      if (!h.tracked && C.homeHeld(previous)) h.homeBlocked = true;
-      if (!pad.primary && !pad.stickPress) h.homeBlocked = false;
+      if (!h.tracked && pad.primary) { h.homeBlocked = true; h.homeUsed = true; }
+      if (!pad.primary) h.homeBlocked = false;
       for (const key of ['primary', 'secondary', 'stickPress', 'squeeze'])
         if (pad[key] && !previous[key]) h.since[key] = now;
       h.pad = pad;
-      if (C.homeHeld(pad)) { h.homeUsed = true; h.engage = 0; h.state = null; }
+      h.homeActive = h.tracked && !h.homeBlocked && inputReady && C.homeHeld(pad, now - h.since.primary);
+      if (h.homeActive) h.homeUsed = true;
+      if (pad.primary) { h.engage = 0; h.state = null; }
       // Clutch: a new grip re-anchors; releasing or losing tracking lets go.
-      if (pad.squeeze && !previous.squeeze && h.tracked && !C.homeHeld(pad)) {
+      if (pad.squeeze && !previous.squeeze && h.tracked && !pad.primary) {
         const q = pose.transform.orientation, p = pose.transform.position;
         h.engage = ++engageCounter; h.origin = [p.x, p.y, p.z];
         h.orientationOrigin = [q.x, q.y, q.z, q.w]; h.relativeAngles = {pitch: 0, roll: 0, yaw: 0};
@@ -352,34 +356,19 @@
       buttons(side, pad, previous, now, viewer);
     }
     for (const side of ['left', 'right']) if (!seen.has(side)) {
-      if (C.homeHeld(hands[side].pad)) hands[side].homeBlocked = true;
+      if (hands[side].pad.primary) { hands[side].homeBlocked = true; hands[side].homeUsed = true; }
+      hands[side].homeActive = false;
       hands[side].engage = 0; hands[side].pad = {}; hands[side].tracked = false;
       hands[side].state = null; hands[side].source = null;
       hands[side].pose = null;
     }
     if (!inputReady && Object.values(hands).every(h => !h.pad.squeeze && !h.pad.primary && !h.pad.secondary &&
         Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) < .15 && (h.pad.trigger || 0) < .05)) inputReady = true;
-    // X only changes the interpretation of the left arm controls.
-    if (!hands.left.pad.primary) jogToggleFired = false;
-    if (hands.left.pad.primary && !hands.right.pad.primary && !hands.left.homeUsed) soloXSince ??= now;
-    else soloXSince = null;
-    if (hands.left.pad.primary && !hands.right.pad.primary && !hands.left.homeUsed && !jogToggleFired &&
-        soloXSince !== null && now - soloXSince >= COMBO_MS) {
-      jogToggleFired = true;
-      if (Object.values(hands).some(h => !h.tracked || h.pad.squeeze || h.pad.secondary ||
-          Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15 || (h.pad.trigger || 0) > .05)) {
-        flash('先松开握把、扳机和摇杆，再单独长按 X 切换调整');
-      } else {
-        jogMode = !jogMode; inputReady = false;
-        for (const h of Object.values(hands)) h.engage = 0;
-        flash(jogMode ? '左臂逐关节：A 选关节，按住左握把＋左摇杆前后调整' : '已返回手部跟随；松开后重新握把对齐');
-      }
-    }
   }
   function hasControlInput() {
     if (hands.left.pad.secondary || hands.right.pad.secondary) return false;
     return Object.values(hands).some(h => h.tracked &&
-      (C.homeHeld(h.pad) || h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15));
+      (h.homeActive || (!h.pad.primary && (h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15))));
   }
   function buttons(side, pad, previous, now, viewer) {
     const released = key => !pad[key] && previous[key];
@@ -398,6 +387,17 @@
     }
     if (side === 'right' && released('stickPress') && !pad.primary && !hands[side].homeUsed) { fine = !fine; flash(fine ? '手臂精细模式：位移减半' : '手臂正常比例'); }
     if (short('primary') && !hands.left.pad.primary && !hands.right.pad.primary && viewer) {
+      if (side === 'left') {
+        if (Object.values(hands).some(h => h.pad.squeeze || h.pad.secondary ||
+            Math.hypot(h.pad.stickX || 0,h.pad.stickY || 0) > .15 || (h.pad.trigger || 0) > .05)) {
+          flash('先松开握把、扳机和摇杆，再短按 X 切换调整');
+        } else {
+          jogMode = !jogMode; inputReady = false;
+          for (const h of Object.values(hands)) h.engage = 0;
+          flash(jogMode ? '左臂逐关节：短按 A 选关节，左握把＋左摇杆调整' : '已返回手部跟随；松开后重新握把对齐');
+        }
+        return;
+      }
       if (jogMode) {
         if (side === 'right') {
           if (hands.left.engage || Math.abs(hands.left.pad.stickY || 0) > .15) flash('先松开左握把和左摇杆，再选关节');
@@ -408,7 +408,7 @@
       if (hands.left.engage || hands.right.engage) flash('松开握把后才能重新校准');
       else { recenter(viewer); flash('已重新校准正前方'); }
     }
-    if (!pad.primary && !pad.stickPress) hands[side].homeUsed = false;
+    if (!pad.primary) hands[side].homeUsed = false;
   }
 
   // ---------- offline preview ----------
@@ -592,9 +592,9 @@
           }
           const homeState = robot?.vr?.home?.[side]?.state;
           const labelKey = [Math.round(grip*20),h.pad.squeeze,h.pad.stickPress,h.pad.primary,h.pad.secondary,
-            Math.round((h.pad.stickX||0)*20),Math.round((h.pad.stickY||0)*20),settings.scale,homeState,h.homeBlocked].join(':');
+            Math.round((h.pad.stickX||0)*20),Math.round((h.pad.stickY||0)*20),settings.scale,homeState,h.homeBlocked,h.homeActive].join(':');
           if (controlKeys[side] !== labelKey) {
-            C.draw(controlCanvases[side],side,h.pad,{scale:settings.scale,homeState,homeBlocked:h.homeBlocked}); controlKeys[side]=labelKey;
+            C.draw(controlCanvases[side],side,h.pad,{scale:settings.scale,homeState,homeBlocked:h.homeBlocked,homeActive:h.homeActive}); controlKeys[side]=labelKey;
             gl.bindTexture(gl.TEXTURE_2D,textures[side==='left'?'controlsLeft':'controlsRight']);
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,controlCanvases[side]);
           }
@@ -667,7 +667,7 @@
     wrapText(g, hint, 28, 90, W - 56, 30);
     g.fillStyle = '#cbd5e1'; g.font = '23px system-ui, sans-serif';
     const lines = [];
-    lines.push(jogMode ? `左臂逐关节：${JOINTS[jogJoint]} · A 选择 · 左握把＋左摇杆前后` : '手部跟随 · 单独长按 X 切换左臂逐关节准备');
+    lines.push(jogMode ? `左臂逐关节：${JOINTS[jogJoint]} · 短按 A 选择 · 短按 X 返回` : '手部跟随 · 短按 X 切换左臂逐关节准备');
     for (const side of ['left', 'right']) {
       const name = side === 'left' ? '左臂' : '右臂';
       const c = readiness?.channels?.[side];
@@ -699,7 +699,7 @@
     lines.push(`速度档位 ${Math.round(settings.scale * 100)}%　手臂比例 ${(settings.ratio * (fine ? .5 : 1)).toFixed(2)}×`);
     lines.push('画面帧龄 ' + ['head', 'left', 'right'].map(n => `${({head: '头', left: '左', right: '右'})[n]} ${cams[n]?.error ? '无' : cams[n]?.age != null ? Math.round(cams[n].age + performance.now() - cams[n].receivedAt) + 'ms' : '—'}`).join('　'));
     lines.push('Y 摆屏；Y＋右摇杆调屏；B 只停止，保留当前模式');
-    lines.push('按住 X＋左摇杆回正左臂；A＋右摇杆回正右臂；松开保持');
+    lines.push('长按 X 回正左臂；长按 A 回正右臂；松开保持');
     lines.push(`按键 左[${lastPads.left.join(',')}] 右[${lastPads.right.join(',')}]`);
     let y = 158;
     for (const line of lines) { y = wrapText(g, line, 28, y, W - 56, 28) + 34; }
@@ -725,10 +725,10 @@
   function drawControllerGuides() {
     for (const side of ['left','right']) {
       const pad=hands[side].pad,homeState=robot?.vr?.home?.[side]?.state;
-      const key=JSON.stringify([pad,settings.scale,homeState,hands[side].homeBlocked]);
+      const key=JSON.stringify([pad,settings.scale,homeState,hands[side].homeBlocked,hands[side].homeActive]);
       if(controllerGuideKeys[side]===key)continue;
       controllerGuideKeys[side]=key;
-      C.draw($('controls-'+side),side,pad,{scale:settings.scale,homeState,homeBlocked:hands[side].homeBlocked});
+      C.draw($('controls-'+side),side,pad,{scale:settings.scale,homeState,homeBlocked:hands[side].homeBlocked,homeActive:hands[side].homeActive});
     }
   }
   function startPreviewWorker() {
