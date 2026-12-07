@@ -36,3 +36,5 @@
 私有证据：工作端`.local-deploy/pico-vr-controls-20261207/`，车载`D:/Robot/FieldTests/20261207/vr-controls/`。首次维护预检因Python字典整数键与JSON字符串键误用退出，尚未进入安装；原回执保留，修正辅助器后才执行唯一一次实际安装，不重放不明结果。
 
 后续单键修正：34项客户端检查和真实Chrome Canvas／WebGL通过，测试左右回正时从未按摇杆键，长按释放不触发短按、单手柄可用、B／追踪丢失后旧按住不重放。9项静态源码／测试／说明按准确旧SHA替换，无后端重启或运动输入，PID66492及配置／保持不变；实际车载HTTPS7项资源与PICO CA验证6项资源的SHA读回通过。头显资源可获取不等于已加载，原control=false／xrActive=true会话保留；私有证据另存`.local-deploy/pico-single-button-20261207/`及车载`D:/Robot/FieldTests/20261207/vr-single-button/`。
+
+本人随后报告看不到手柄按钮，实读原自有tab1证实仍执行旧页面：缺少vr-controls.js，VRControls不存在。确认没有实机控制且双手输入松开、说明退出VR影响后，已刷新原标签；新版5脚本、6项资源SHA、左右512×384按键Canvas的非空内容、600毫秒单键契约和Worker均在PICO实读通过。当前退出沉浸，需本人重新点“进入VR”，不再把下载成功当作页面已经升级；没有重装APK或发机器人动作。该诊断／刷新私有证据在`.local-deploy/pico-controller-visibility-20261207/`，真实佩戴可见性仍由本人操作验收。
