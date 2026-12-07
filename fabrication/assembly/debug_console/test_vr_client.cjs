@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const M = require('./platform_static/vr-mapping.js');
+const C = require('./platform_static/vr-controls.js');
 const Model = require('./platform_static/vr-model.js');
 const Preview = require('./platform_static/vr-preview.js');
 const source = fs.readFileSync(path.join(__dirname, 'platform_static/vr.js'), 'utf8');
@@ -46,7 +47,7 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
     } else if (url === '/api/web/vr-input') data = {active: true, mode: 'vr', vr: {arms: {}, feedback}};
     return {ok: !url.includes('/camera/'), status: 503, json: async () => data};
   };
-  const window = {...eventTarget(), VRMapping: M, VRModel: Model, VRPreview: Preview, isSecureContext: true};
+  const window = {...eventTarget(), VRMapping: M, VRControls: C, VRModel: Model, VRPreview: Preview, isSecureContext: true};
   const context = {window, document, navigator: {xr: {
     isSessionSupported: async () => true, requestSession: async () => session}},
     localStorage: {getItem: () => null, setItem() {}}, location: {protocol: 'http:', hostname: 'localhost'},
@@ -79,6 +80,69 @@ async function arm(p) {
 }
 
 const tests = {
+  async 'stick press cycles real speed multipliers and wraps at the configured ceiling'() {
+    const p=await page({preview:true}); await p.frame(0);
+    const values=[];
+    for(let i=0;i<6;i++) {
+      p.button('left',3,true);await p.frame(100+i*200);
+      p.button('left',3,false);await p.frame(200+i*200);values.push(p.api.payload().scale);
+    }
+    assert.deepEqual(values,[1,2,3,4,5,.5]);
+  },
+  async 'home combination addresses one arm, preserves its gripper and does not change gear'() {
+    const p=await page(); await arm(p);
+    const scale=p.api.settings.scale;
+    p.button('left',4,true);p.button('left',3,true);await p.frame(1700);
+    const input=p.api.payload();
+    assert.equal(input.home.left,true);assert.equal(input.home.right,undefined);
+    assert.equal(input.arms.left,null);assert.equal(input.grip.left,null);
+    assert.ok(input.base.every(x=>x===0));assert.equal(input.scale,scale);
+    await p.frame(3500);assert.equal(p.api.state().jogMode,false);
+    p.button('left',4,false);p.button('left',3,false);await p.frame(3600);
+    assert.equal(p.api.payload().home.left,undefined);
+    p.button('right',4,true);p.button('right',3,true);await p.frame(3700);
+    assert.equal(p.api.payload().home.right,true);
+    assert.equal(p.api.payload().grip.right,null);
+    p.button('right',5,true);await p.frame(3800);
+    assert.equal(p.api.state().control,false);
+  },
+  async 'home chord accepts either press order without accidentally selecting a higher speed'() {
+    const p=await page({preview:true});await p.frame(0);
+    p.button('left',3,true);await p.frame(100);
+    p.button('left',4,true);await p.frame(200);
+    assert.equal(p.api.payload().home.left,true);
+    p.button('left',4,false);await p.frame(300);
+    p.button('left',3,false);await p.frame(400);
+    assert.equal(p.api.settings.scale,.5);
+  },
+  async 'tracking loss cancels a home action until that hand releases the old chord'() {
+    const p=await page();await arm(p);
+    p.button('left',4,true);p.button('left',3,true);await p.frame(1700);
+    assert.equal(p.api.payload().home.left,true);
+    const hand=p.session.inputSources.shift();await p.frame(1800);
+    assert.equal(p.api.payload().home.left,undefined);
+    p.session.inputSources.unshift(hand);await p.frame(1900);
+    assert.equal(p.api.payload().home.left,undefined);
+    p.button('left',4,false);p.button('left',3,false);await p.frame(2000);
+    p.button('left',4,true);p.button('left',3,true);await p.frame(2100);
+    assert.equal(p.api.payload().home.left,true);
+  },
+  async 'offline home animation folds the selected arm without moving the other arm or gripper'() {
+    const p=await page({preview:true});await p.frame(0);
+    p.api.sim.left.grip=.6;
+    const right=JSON.stringify(p.api.sim.right);
+    p.button('left',4,true);p.button('left',3,true);
+    for(let i=1;i<160;i++)await p.frame(i*100);
+    for(const [key,value] of Object.entries(C.HOME))assert.ok(Math.abs(p.api.sim.left[key]-value)<.01);
+    assert.equal(p.api.sim.left.grip,.6);assert.equal(JSON.stringify(p.api.sim.right),right);
+  },
+  async 'controller diagrams name physical XYAB buttons and highlight pressed controls'() {
+    const p=await page({preview:true});await p.frame(0);
+    p.button('left',4,true);p.button('right',5,true);await p.frame(100);
+    p.api.drawControllerGuides();
+    assert.ok(p.drawn.includes('X')&&p.drawn.includes('Y')&&p.drawn.includes('A')&&p.drawn.includes('B'));
+    assert.equal(C.labels('left').primary,'X');assert.equal(C.labels('right').secondary,'B');
+  },
   async 'raising a gripped hand through vertical never injects a half-turn roll'() {
     const p=await page();await arm(p);
     const setPitch=degrees=>{const a=degrees*Math.PI/180/2;p.viewer.transform.orientation={x:Math.sin(a),y:0,z:0,w:Math.cos(a)};};

@@ -973,7 +973,9 @@ class OriginalRuntime(ControlRuntime):
         # accepted the goal, so the fault handler must attempt a hold here.
         self.moving[key]=target
         speed=axis['grip_raw_s'] if i==6 else axis['joint_rate_deg_s']*4096/360
-        if self.control_profile=='web':speed=min(speed,self.web_control.goal_speed_cap(i))
+        if self.control_profile=='web':
+            if self.web_control.mode=='vr':speed*=self.web_control.scale
+            speed=min(speed,self.web_control.goal_speed_cap(i))
         write_register(p,i,46,min(1000,max(60,int(speed))),2)
         write_register(p,i,42,target,2)
         self.feedback_window.setdefault(key,{'origin':pos,'at':time.monotonic()})

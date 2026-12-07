@@ -310,6 +310,118 @@ def test_drive_stick_matches_keyboard_forward_and_release_zeroes_immediately(vr)
     assert all(word(r.session.ports['COM4'].regs[i], 46) == 0 for i in (9, 10))
 
 
+@pytest.mark.parametrize('scale,expected', [(1,160),(2,320),(3,480),(4,640),(5,800),(6.25,800)])
+def test_vr_gears_reach_distinct_wheel_targets_without_exceeding_saved_maximum(vr, scale, expected):
+    token = start(vr)
+    Feed(vr, token)(base=(1., 0.), scale=scale)
+    assert [abs(x) for x in vr.runtime.wheel_goals] == [expected, expected]
+    assert all(abs(word(vr.runtime.session.ports['COM4'].regs[i],46) & 0x7fff) == expected for i in (9,10))
+    vr.test_clock[0] += LEASE_S + .01
+    vr.tick()
+    assert not vr.active and not vr.runtime.wheels_commanded
+    assert all(word(vr.runtime.session.ports['COM4'].regs[i],46)==0 for i in (9,10))
+
+
+@pytest.mark.parametrize('scale,rate', [(1,12),(2,24),(3,36),(5,45)])
+def test_vr_speed_multiplier_changes_goal_register_as_well_as_target_rate(vr, scale, rate):
+    token = start(vr)
+    feed = Feed(vr, token)
+    feed(arms={'left': hand(1)}, scale=scale)
+    feed(arms={'left': hand(1, roll=70)}, scale=scale)
+    assert abs(goal(vr.runtime,5)-2050) <= rate*.1*4096/360 + 1
+    assert word(vr.runtime.session.ports['COM3'].regs[5],46) == int(rate*4096/360)
+
+
+def home_references(r, port='COM3'):
+    from fabrication.assembly.debug_console.vr_actions import HOME_ANGLES
+    references(r, port, HOME_ANGLES)
+    for i in range(1,6):
+        motor=r.motors()[(port,i)]
+        entry=r.kinematic_profile['joints'].setdefault(f'{port}:{i}',
+            {k:motor[k] for k in ('min','max','homing_raw')})
+        if i in HOME_ANGLES:entry['reference_raw']=2100
+    r.kinematic_profile['powered_reference_captures']={
+        'observed_a':{'port':port,'positions':{f'{port}:{i}':2100 for i in range(1,6)}}}
+
+
+def test_home_readiness_is_read_only_and_uses_recorded_physical_bus(vr):
+    r=vr.runtime
+    r.scan()
+    home_references(r,'COM4')
+    r.settings.data['arm_mapping']='swapped'
+    before=writes(r)
+    ready=vr.vr_readiness()
+    assert ready['channels']['left']['home_ready']
+    assert ready['channels']['left']['home_targets']=={i:2100 for i in range(1,6)}
+    assert not ready['channels']['right']['home_ready']
+    assert writes(r)==before
+    assert ready['speed_limits']['max_scale']==5
+
+
+@pytest.mark.parametrize('port,mapping', [('COM3','normal'),('COM4','swapped')])
+def test_home_only_moves_selected_arm_joints_and_release_holds(vr,port,mapping):
+    token=start(vr);r=vr.runtime;home_references(r,port)
+    r.settings.data['arm_mapping']=mapping
+    before=[len(p.writes) for p in r.session.ports.values()]
+    feed=Feed(vr,token)
+    feed(home={'left':True},scale=1)
+    assert vr.snapshot()['vr']['home']['left']['state']=='homing'
+    index=0 if port=='COM3' else 1
+    new=r.session.ports[port].writes[before[index]:]
+    assert new and all(i in range(1,6) for i,_,_ in new)
+    assert len(r.session.ports['COM4' if index==0 else 'COM3'].writes)==before[1-index]
+    feed()
+    held={i:goal(r,i,port) for i in range(1,6)}
+    size=writes(r)
+    feed(5)
+    assert writes(r)==size and {i:goal(r,i,port) for i in held}==held
+
+
+def test_home_in_progress_holds_when_the_input_lease_expires(vr):
+    token=start(vr);r=vr.runtime;home_references(r)
+    Feed(vr,token)(home={'left':True})
+    assert vr.snapshot()['vr']['home']['left']['state']=='homing'
+    positions={i:word(r.session.ports['COM3'].regs[i],56) for i in range(1,6)}
+    vr.test_clock[0]+=LEASE_S+.01;vr.tick()
+    assert not vr.active and not r.moving
+    assert {i:goal(r,i) for i in range(1,6)}==positions
+
+
+def test_home_reaches_saved_pose_and_stops_if_input_lease_expires(vr):
+    token=start(vr);r=vr.runtime;home_references(r)
+    Feed(vr,token)(10,home={'left':True},scale=1)
+    assert vr.snapshot()['vr']['home']['left']['state']=='home_complete'
+    assert all(abs(word(r.session.ports['COM3'].regs[i],56)-2100)<=6 for i in range(1,6))
+    assert goal(r,6)==2050
+    vr.test_clock[0]+=LEASE_S+.01;vr.tick()
+    assert not vr.active and not r.moving
+
+
+def test_home_does_not_guess_a_pose_without_captures_or_ignore_changed_coordinates(vr):
+    token=start(vr);r=vr.runtime
+    before=writes(r)
+    Feed(vr,token)(home={'left':True})
+    assert vr.snapshot()['vr']['home']['left']['state']=='unavailable' and writes(r)==before
+    home_references(r)
+    r.kinematic_profile['joints']['COM3:1']['homing_raw']+=1
+    feed=Feed(vr,token);feed.seq=vr.seq+1
+    feed();feed(home={'left':True})
+    assert vr.snapshot()['vr']['home']['left']['state']=='unavailable' and writes(r)==before
+
+
+def test_home_payload_rejects_conflicting_commands_and_invalid_flags(vr):
+    token=start(vr)
+    for bad in ({'home':{'left':1}}, {'home':{'middle':True}},
+                {'home':{'left':True},'base':(1,0)},
+                {'home':{'left':True},'arms':{'left':hand(1)}}):
+        with pytest.raises(ValueError):vr.vr_input(token,0,**bad)
+    app=FastAPI();install(app,lambda:vr.runtime);client=TestClient(app)
+    body={'session_id':token,'seq':0,'home':{'left':True},'scale':3}
+    assert client.post('/api/web/vr-input',json=body).status_code==200
+    assert client.post('/api/web/vr-input',json={**body,'home':{'left':'true'}}).status_code==422
+    assert client.post('/api/web/vr-input',json={**body,'scale':6.3}).status_code==422
+
+
 def test_head_stick_turns_and_releases_to_hold(vr):
     token = start(vr); feed = Feed(vr, token); r = vr.runtime
     feed(3, head=(1., 0.), scale=1)

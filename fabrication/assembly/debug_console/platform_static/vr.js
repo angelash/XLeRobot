@@ -4,20 +4,21 @@
 // Inputs are sent from the XR frame loop, so a removed headset or a paused page
 // stops renewing the 650 ms lease and the robot stops by itself.
 (() => {
-  const M = window.VRMapping, Model = window.VRModel, $ = id => document.getElementById(id);
+  const M = window.VRMapping, Model = window.VRModel, C = window.VRControls, $ = id => document.getElementById(id);
   const SEND_MS = 50, COMBO_MS = 1500, SHORT_MS = 600;
   const CAMERAS = {head: 0, left: 2, right: 1};
   const JOINTS = {1: '肩水平', 2: '肩抬升', 3: '肘', 4: '腕俯仰', 5: '腕旋转'};
   const JOG_ORDER = [2, 3, 4, 1, 5];
   const stored = (() => { try { return JSON.parse(localStorage.getItem('xlerobot-vr') || '{}'); } catch { return {}; } })();
   const settings = {scale: .5, ratio: 1, orient: true, scheme: 'standard', mode: 'preview', screenX: 0, screenY: 0, ...stored};
+  settings.scale = Math.max(.2, Math.min(6.25, Number(settings.scale) || .5));
   for (const key of ['screenX', 'screenY']) settings[key] = M.clamp(Number(settings[key]) || 0, .6);
   const save = () => { try { localStorage.setItem('xlerobot-vr', JSON.stringify(settings)); } catch {} };
 
   let xr = null, refSpace = null, gl = null, renderer = null;
   let control = null, starting = null; // Pending starts are cancelled by every stop.
   let inFlight = false, lastSent = 0, rtt = null, robot = null, robotNote = '未开启';
-  let bodyYaw = 0, placement = null, gear = 1, fine = false, engageCounter = 0;
+  let bodyYaw = 0, placement = null, fine = false, engageCounter = 0;
   let readiness = null, frameTime = null, screenAdjusted = false;
   let jogMode = false, jogJoint = 2, jogToggleFired = false, soloXSince = null, inputReady = true;
   const hands = {left: newHand(), right: newHand()};
@@ -30,7 +31,7 @@
   const previewRender = {worker: false, pending: false, frames: 0, drawMs: null, presentMs: null, error: null};
 
   function newHand() { return {engage: 0, origin: null, orientationOrigin: null, relativeAngles: null,
-    pad: {}, since: {}, tracked: false, pose: null, state: null}; }
+    pad: {}, since: {}, tracked: false, pose: null, state: null, homeUsed: false, homeBlocked: false}; }
   function simArm() { return {lift: 0, elbow: 40, wrist: -30, pan: 0, roll: 0, grip: 0, anchor: null}; }
 
   // ---------- 2D page ----------
@@ -49,6 +50,12 @@
       node.addEventListener('input', () => { settings[key] = Number(node.value); show(); save(); }); show();
     };
     range('scale', 'scale', v => Math.round(v * 100) + '%');
+    $('scale').addEventListener('input', syncSpeed);
+    $('speed-gear').addEventListener('change', () => {
+      const value = Number($('speed-gear').value);
+      if (value) { settings.scale = value; syncSpeed(); }
+    });
+    syncSpeed();
     range('ratio', 'ratio', v => v.toFixed(2).replace(/0$/, '') + '×');
     range('screenY', 'screenY', v => Math.round(v * 100) + ' cm');
     $('orient').checked = settings.orient;
@@ -63,6 +70,18 @@
   function syncScreen() {
     $('screenY').value = settings.screenY;
     $('screenY-out').textContent = Math.round(settings.screenY * 100) + ' cm'; save();
+  }
+  function speedMaximum() { return readiness?.speed_limits?.max_scale ?? 5; }
+  function syncSpeed() {
+    const maximum = speedMaximum();
+    settings.scale = Math.max(.2, Math.min(maximum, Number(settings.scale) || .5));
+    $('scale').max = maximum; $('scale').value = settings.scale;
+    $('scale-out').textContent = Math.round(settings.scale * 100) + '%';
+    const picker = $('speed-gear');
+    picker.innerHTML = '<option value="">自定义</option>' + C.gears(maximum)
+      .map(v => `<option value="${v}">${Math.round(v*100)}%</option>`).join('');
+    picker.value = C.gears(maximum).includes(settings.scale) ? String(settings.scale) : '';
+    save();
   }
   function chooseMode(mode) {
     if (xr) { flash('先退出 VR，再在页面选择模式；B 只停止实机'); return; }
@@ -79,6 +98,12 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '暂未取得实机可用状态');
       readiness = data;
+      syncSpeed();
+      if (data.speed_limits) {
+        const s = data.speed_limits;
+        $('speed-limits').textContent = `当前最高 ${Math.round(s.max_scale*100)}%：轮速上限 ${s.base_max_raw}；` +
+          `按轮径估算直行约 ${(s.base_m_s_max*100).toFixed(1)} cm/s，实际地面速度待测。关节最高 ${s.joint_max_deg_s}°/s；左摇杆按下循环换档。`;
+      }
       acceptFeedback(data.feedback);
       $('live-channels').textContent = Object.entries(data.channels).map(([key, c]) => {
         const name = ({left: '左臂', right: '右臂', head: '头部', base: '底盘'})[key];
@@ -174,23 +199,24 @@
     refreshButtons();
   }
   function payload() {
-    const arms = {}, grip = {};
+    const arms = {}, grip = {}, home = {};
     for (const side of ['left', 'right']) {
       const h = hands[side];
       arms[side] = h.engage && h.state ? {engage: h.engage, pos: h.state.pos, pitch: h.state.pitch, roll: h.state.roll, orient: settings.orient} : null;
       // Missing tracking is unknown input, never a synthetic trigger release.
       grip[side] = h.tracked ? (h.pad.trigger ?? 0) : null;
+      if (h.tracked && !h.homeBlocked && C.homeHeld(h.pad)) { home[side] = true; arms[side] = null; grip[side] = null; }
     }
     if (hands.left.pad.secondary || !inputReady) return {base: [0, 0], head: [0, 0], arms: {left: null, right: null},
       grip: {left: null, right: null}, jog: null, scale: settings.scale, ratio: settings.ratio};
-    if (jogMode) return {base: [0, 0], head: M.head(hands.right.pad.stickX, hands.right.pad.stickY),
+    if (jogMode && !Object.keys(home).length) return {base: [0, 0], head: M.head(hands.right.pad.stickX, hands.right.pad.stickY),
       arms: {left: null, right: null}, grip: {left: null, right: null},
       jog: hands.left.engage && hands.left.tracked ? {side: 'left', joint: jogJoint,
         value: -M.deadzone(hands.left.pad.stickY), engage: hands.left.engage} : null,
       scale: settings.scale, ratio: settings.ratio};
-    return {base: M.drive(hands.left.pad.stickX, hands.left.pad.stickY, gear),
+    return {base: Object.keys(home).length ? [0, 0] : M.drive(hands.left.pad.stickX, hands.left.pad.stickY),
       head: M.head(hands.right.pad.stickX, hands.right.pad.stickY), arms, grip,
-      scale: settings.scale, ratio: Math.max(.25, settings.ratio * (fine ? .5 : 1))};
+      home, scale: settings.scale, ratio: Math.max(.25, settings.ratio * (fine ? .5 : 1))};
   }
   function send(now) {
     if (!control || inFlight || now - lastSent < SEND_MS) return;
@@ -302,11 +328,14 @@
       lastPads[side] = pad.pressed;
       const pose = source.gripSpace && frame.getPose(source.gripSpace, refSpace);
       h.tracked = !!pose && !pose.emulatedPosition; h.pose = pose; h.source = source;
+      if (!h.tracked && C.homeHeld(previous)) h.homeBlocked = true;
+      if (!pad.primary && !pad.stickPress) h.homeBlocked = false;
       for (const key of ['primary', 'secondary', 'stickPress', 'squeeze'])
         if (pad[key] && !previous[key]) h.since[key] = now;
       h.pad = pad;
+      if (C.homeHeld(pad)) { h.homeUsed = true; h.engage = 0; h.state = null; }
       // Clutch: a new grip re-anchors; releasing or losing tracking lets go.
-      if (pad.squeeze && !previous.squeeze && h.tracked) {
+      if (pad.squeeze && !previous.squeeze && h.tracked && !C.homeHeld(pad)) {
         const q = pose.transform.orientation, p = pose.transform.position;
         h.engage = ++engageCounter; h.origin = [p.x, p.y, p.z];
         h.orientationOrigin = [q.x, q.y, q.z, q.w]; h.relativeAngles = {pitch: 0, roll: 0, yaw: 0};
@@ -323,6 +352,7 @@
       buttons(side, pad, previous, now, viewer);
     }
     for (const side of ['left', 'right']) if (!seen.has(side)) {
+      if (C.homeHeld(hands[side].pad)) hands[side].homeBlocked = true;
       hands[side].engage = 0; hands[side].pad = {}; hands[side].tracked = false;
       hands[side].state = null; hands[side].source = null;
       hands[side].pose = null;
@@ -331,9 +361,9 @@
         Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) < .15 && (h.pad.trigger || 0) < .05)) inputReady = true;
     // X only changes the interpretation of the left arm controls.
     if (!hands.left.pad.primary) jogToggleFired = false;
-    if (hands.left.pad.primary && !hands.right.pad.primary) soloXSince ??= now;
+    if (hands.left.pad.primary && !hands.right.pad.primary && !hands.left.homeUsed) soloXSince ??= now;
     else soloXSince = null;
-    if (hands.left.pad.primary && !hands.right.pad.primary && !jogToggleFired &&
+    if (hands.left.pad.primary && !hands.right.pad.primary && !hands.left.homeUsed && !jogToggleFired &&
         soloXSince !== null && now - soloXSince >= COMBO_MS) {
       jogToggleFired = true;
       if (Object.values(hands).some(h => !h.tracked || h.pad.squeeze || h.pad.secondary ||
@@ -349,11 +379,11 @@
   function hasControlInput() {
     if (hands.left.pad.secondary || hands.right.pad.secondary) return false;
     return Object.values(hands).some(h => h.tracked &&
-      (h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15));
+      (C.homeHeld(h.pad) || h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15));
   }
   function buttons(side, pad, previous, now, viewer) {
     const released = key => !pad[key] && previous[key];
-    const short = key => released(key) && now - (hands[side].since[key] || 0) < SHORT_MS;
+    const short = key => released(key) && !hands[side].homeUsed && now - (hands[side].since[key] || 0) < SHORT_MS;
     if (side === 'right' && pad.secondary && !previous.secondary) {
       stopControl('已按 B 急停'); flash('已急停：关节保持，底盘停车', true);
       jogMode = false; inputReady = false;
@@ -363,8 +393,10 @@
       if (!screenAdjusted && viewer) { placePanels(viewer); flash('画面已按当前视线摆放，含上下角度'); }
       else flash('屏幕位置已保存');
     }
-    if (side === 'left' && pad.stickPress && !previous.stickPress) { gear = gear === 1 ? .5 : 1; flash(gear === 1 ? '底盘快档' : '底盘慢档 50%'); }
-    if (side === 'right' && pad.stickPress && !previous.stickPress) { fine = !fine; flash(fine ? '手臂精细模式：位移减半' : '手臂正常比例'); }
+    if (side === 'left' && released('stickPress') && !pad.primary && !hands[side].homeUsed) {
+      settings.scale = C.nextGear(settings.scale, speedMaximum()); syncSpeed(); flash(`速度 ${Math.round(settings.scale*100)}%`);
+    }
+    if (side === 'right' && released('stickPress') && !pad.primary && !hands[side].homeUsed) { fine = !fine; flash(fine ? '手臂精细模式：位移减半' : '手臂正常比例'); }
     if (short('primary') && !hands.left.pad.primary && !hands.right.pad.primary && viewer) {
       if (jogMode) {
         if (side === 'right') {
@@ -376,6 +408,7 @@
       if (hands.left.engage || hands.right.engage) flash('松开握把后才能重新校准');
       else { recenter(viewer); flash('已重新校准正前方'); }
     }
+    if (!pad.primary && !pad.stickPress) hands[side].homeUsed = false;
   }
 
   // ---------- offline preview ----------
@@ -395,6 +428,13 @@
     }
     for (const side of ['left', 'right']) {
       const a = sim[side], input = p.arms[side];
+      if (p.home?.[side]) {
+        const rate = Math.min(45, 18*p.scale)*dt;
+        for (const [key,target] of Object.entries(C.HOME)) a[key] += M.clamp(target-a[key],rate);
+        a.anchor = null;
+        a.state = Object.entries(C.HOME).every(([key,target]) => Math.abs(a[key]-target)<.1) ? '已回正' : '回正中';
+        continue;
+      }
       if (p.grip[side] !== null) a.grip = p.grip[side];
       if (!input || !a.anchor) { a.state = input ? '不可用' : '空闲'; continue; }
       if (a.anchor.pitch0 === null) { a.anchor.pitch0 = input.pitch; a.anchor.roll0 = input.roll; }
@@ -408,7 +448,10 @@
       } catch (e) { a.state = '到边界'; }
     }
     sim.head[0] = M.clamp(sim.head[0] + p.head[0] * 30 * dt, 90); sim.head[1] = M.clamp(sim.head[1] + p.head[1] * 30 * dt, 60);
-    const v = p.base[0] * .2 * settings.scale, w = p.base[1] * .8 * settings.scale;
+    const limits = readiness?.speed_limits, radius = limits?.radius_m ?? .0635, track = limits?.track_m ?? .25;
+    const peak = Math.max(1,Math.abs(p.base[0])+Math.abs(p.base[1]));
+    const speed = Math.min(160*settings.scale,limits?.base_max_raw ?? 800)*2*Math.PI*radius/4096;
+    const v = p.base[0]*speed/peak, w = p.base[1]*speed*2/track/peak;
     sim.base[2] += w * dt; sim.base[0] += v * Math.cos(sim.base[2]) * dt; sim.base[1] += v * Math.sin(sim.base[2]) * dt;
   }
 
@@ -489,6 +532,7 @@
     scale(x, y, z) { const m = mat.identity(); m[0] = x; m[5] = y; m[10] = z; return m; },
     rotY(t) { const m = mat.identity(), c = Math.cos(t), s = Math.sin(t); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; },
     rotX(t) { const m = mat.identity(), c = Math.cos(t), s = Math.sin(t); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; },
+    rotation(q) { const m = mat.identity(); for (const [i,axis] of [[0,[1,0,0]],[1,[0,1,0]],[2,[0,0,1]]]) m.set(M.rotate([q.x,q.y,q.z,q.w],axis),i*4); return m; },
     mul(a, b) {
       const out = new Float32Array(16);
       for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) {
@@ -520,7 +564,12 @@
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([40, 44, 50, 255]));
       return t;
     };
-    const textures = {head: texture(), left: texture(), right: texture(), status: texture(), preview: texture()};
+    const textures = {head: texture(), left: texture(), right: texture(), status: texture(), preview: texture(),
+      controlsLeft: texture(), controlsRight: texture()};
+    const controlCanvases = Object.fromEntries(['left','right'].map(side => {
+      const canvas = document.createElement('canvas'); canvas.width=512; canvas.height=384; return [side,canvas];
+    }));
+    const controlKeys = {};
     const statusCanvas = document.createElement('canvas'); statusCanvas.width = 1024; statusCanvas.height = 768;
     let statusDrawn = 0, uploadedPreview = -1;
     const bind = (b, stride) => {
@@ -535,11 +584,19 @@
           const h = hands[side], mesh = handMeshes[side];
           if (!h.tracked || !h.pose) continue;
           const grip = Math.round((h.pad.trigger || 0) * 128) / 128;
-          const key = grip + ':' + !!h.engage;
+          const key = [grip,!!h.engage,h.pad.squeeze,h.pad.stickPress,h.pad.primary,h.pad.secondary].join(':');
           if (mesh.key !== key) {
-            const data = Model.vertices(Model.hand(side, grip, !!h.engage));
+            const data = Model.vertices(Model.hand(side, grip, !!h.engage,h.pad));
             gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
             mesh.count = data.length / 9; mesh.key = key;
+          }
+          const homeState = robot?.vr?.home?.[side]?.state;
+          const labelKey = [Math.round(grip*20),h.pad.squeeze,h.pad.stickPress,h.pad.primary,h.pad.secondary,
+            Math.round((h.pad.stickX||0)*20),Math.round((h.pad.stickY||0)*20),settings.scale,homeState,h.homeBlocked].join(':');
+          if (controlKeys[side] !== labelKey) {
+            C.draw(controlCanvases[side],side,h.pad,{scale:settings.scale,homeState,homeBlocked:h.homeBlocked}); controlKeys[side]=labelKey;
+            gl.bindTexture(gl.TEXTURE_2D,textures[side==='left'?'controlsLeft':'controlsRight']);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,controlCanvases[side]);
           }
         }
         for (const name of ['head', 'left', 'right']) {
@@ -583,12 +640,21 @@
             gl.uniformMatrix4fv(solidUniform.W, false, h.pose.transform.matrix);
             gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
           }
+          gl.useProgram(program); bind(quad,20); gl.uniform1f(loc('u'),1);
+          for (const side of ['left','right']) {
+            const h=hands[side]; if(!h.tracked || !h.pose) continue;
+            const p=h.pose.transform.position, q=viewer.transform.orientation;
+            const offset=M.rotate([q.x,q.y,q.z,q.w],[side==='left'?-.13:.13,.18,0]);
+            const world=mat.mul(mat.translate(p.x+offset[0],p.y+offset[1],p.z+offset[2]),mat.mul(mat.rotation(q),mat.scale(.25,.1875,1)));
+            gl.bindTexture(gl.TEXTURE_2D,textures[side==='left'?'controlsLeft':'controlsRight']);
+            gl.uniformMatrix4fv(loc('W'),false,world); gl.drawArrays(gl.TRIANGLES,0,6);
+          }
         }
       },
     };
   }
 
-  const ARM_STATE = {idle: '空闲', following: '跟随中', adjusting: '逐关节调整', boundary: '到边界', unavailable: '不可用'};
+  const ARM_STATE = {idle: '空闲', following: '跟随中', adjusting: '逐关节调整', homing: '回正中', home_complete: '已回正', boundary: '到边界', unavailable: '不可用'};
   function drawStatus(canvas) {
     const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
     g.fillStyle = '#11161c'; g.fillRect(0, 0, W, H);
@@ -625,14 +691,15 @@
         const c = readiness?.channels?.[key];
         if (c && !c.enabled) lines.push(`${key === 'head' ? '头部' : '底盘'}受限：${c.reason}`);
       }
-      if (jogMode) lines.push(`当前编码器 ${readiness?.channels?.left?.joints?.[jogJoint]?.position ?? '—'} · 最大目标速率 6°/s × 速度比例 · 松开保持`);
+      if (jogMode) lines.push(`当前编码器 ${readiness?.channels?.left?.joints?.[jogJoint]?.position ?? '—'} · 目标速率最高 6°/s · 松开保持`);
       lines.push(`往返 ${rtt ?? '—'} ms　服务端 ${robot?.vr?.tick_ms ?? '—'} ms`);
       const age = feedbackAge();
       lines.push(`三视图：实色为已发送目标，白线为编码器；反馈 ${age === null ? '未知' : Math.round(age) + 'ms'}`);
     }
-    lines.push(`底盘 ${gear === 1 ? '快档' : '慢档'}　手臂比例 ${(settings.ratio * (fine ? .5 : 1)).toFixed(2)}×　速度 ${Math.round(settings.scale * 100)}%`);
+    lines.push(`速度档位 ${Math.round(settings.scale * 100)}%　手臂比例 ${(settings.ratio * (fine ? .5 : 1)).toFixed(2)}×`);
     lines.push('画面帧龄 ' + ['head', 'left', 'right'].map(n => `${({head: '头', left: '左', right: '右'})[n]} ${cams[n]?.error ? '无' : cams[n]?.age != null ? Math.round(cams[n].age + performance.now() - cams[n].receivedAt) + 'ms' : '—'}`).join('　'));
     lines.push('Y 摆屏；Y＋右摇杆调屏；B 只停止，保留当前模式');
+    lines.push('按住 X＋左摇杆回正左臂；A＋右摇杆回正右臂；松开保持');
     lines.push(`按键 左[${lastPads.left.join(',')}] 右[${lastPads.right.join(',')}]`);
     let y = 158;
     for (const line of lines) { y = wrapText(g, line, 28, y, W - 56, 28) + 34; }
@@ -653,6 +720,16 @@
   }
   function drawPreview(canvas) {
     window.VRPreview.draw(canvas, displayModel(), previewOptions());
+  }
+  const controllerGuideKeys = {};
+  function drawControllerGuides() {
+    for (const side of ['left','right']) {
+      const pad=hands[side].pad,homeState=robot?.vr?.home?.[side]?.state;
+      const key=JSON.stringify([pad,settings.scale,homeState,hands[side].homeBlocked]);
+      if(controllerGuideKeys[side]===key)continue;
+      controllerGuideKeys[side]=key;
+      C.draw($('controls-'+side),side,pad,{scale:settings.scale,homeState,homeBlocked:hands[side].homeBlocked});
+    }
   }
   function startPreviewWorker() {
     if (previewWorker || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
@@ -698,10 +775,11 @@
   });
   window.addEventListener('pageshow', startPreviewWorker);
   bindSettings(); checkReady(); pollRobot(); pollReadiness();
+  drawControllerGuides(); setInterval(drawControllerGuides,100);
   setInterval(() => { pollRobot(); pollReadiness(); }, 1500);
   const preview2d = $('preview-views');
   drawPreview(preview2d); previewVersion++; startPreviewWorker(); updatePreview(); setInterval(updatePreview, 200);
-  window.XLeRobotVR = {hands, sim, settings, payload, drawStatus, drawPreview, displayModel, panelLayout,
+  window.XLeRobotVR = {hands, sim, settings, payload, drawStatus, drawPreview, drawControllerGuides, displayModel, panelLayout,
     state: () => ({control: !!control, starting: !!starting, robot, robotNote, readiness, jogMode, jogJoint, inputReady,
       feedbackAgeMs: feedbackAge(), previewRender:{...previewRender}, xrActive: !!xr, placement: placement ? Array.from(placement) : null})};
 })();

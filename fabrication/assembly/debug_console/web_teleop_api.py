@@ -3,6 +3,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from .vr_actions import MAX_SCALE
 
 
 class Start(BaseModel):
@@ -59,15 +60,22 @@ class Jog(BaseModel):
     engage: int = Field(ge=1, le=2**31 - 1, strict=True)
 
 
+class Home(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    left: bool = Field(default=False, strict=True)
+    right: bool = Field(default=False, strict=True)
+
+
 class VRInput(Ref):
     seq: int = Field(ge=0, strict=True)
     base: tuple[Unit, Unit] = (0., 0.)
     head: tuple[Unit, Unit] = (0., 0.)
     arms: Hands = Field(default_factory=Hands)
     grip: Triggers = Field(default_factory=Triggers)
-    scale: float = Field(default=.5, ge=.2, le=1, allow_inf_nan=False)
+    scale: float = Field(default=.5, ge=.2, le=MAX_SCALE, allow_inf_nan=False)
     ratio: float = Field(default=1., ge=.25, le=2, allow_inf_nan=False)
     jog: Optional[Jog] = None
+    home: Home = Field(default_factory=Home)
 
 
 def install(app, runtime):
@@ -108,7 +116,7 @@ def install(app, runtime):
         data = payload.model_dump()
         try:
             return channel().vr_input(data['session_id'], data['seq'], data['base'], data['head'],
-                                      data['arms'], data['grip'], data['scale'], data['ratio'], data['jog'])
+                                      data['arms'], data['grip'], data['scale'], data['ratio'], data['jog'], data['home'])
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

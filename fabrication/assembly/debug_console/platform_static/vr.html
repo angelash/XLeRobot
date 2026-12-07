@@ -35,7 +35,8 @@
       <label class="toggle"><input type="radio" name="mode" value="robot"> 实机</label>
     </div>
     <div class="grid">
-      <label>速度比例 <output id="scale-out">50%</output><input type="range" id="scale" min="0.2" max="1" step="0.05" value="0.5"></label>
+      <label>控制速度 <output id="scale-out">50%</output><input type="range" id="scale" min="0.2" max="5" step="0.05" value="0.5"></label>
+      <label>速度档位<select id="speed-gear"><option value="">自定义</option><option value="0.5">50%</option><option value="1">100%</option><option value="2">200%</option><option value="3">300%</option><option value="4">400%</option><option value="5">500%</option></select></label>
       <label>手臂位移比例 <output id="ratio-out">1.0×</output><input type="range" id="ratio" min="0.25" max="2" step="0.05" value="1"></label>
       <label class="toggle"><input type="checkbox" id="orient" checked> 夹爪俯仰／旋转跟随手腕</label>
       <label>按键编号
@@ -48,6 +49,8 @@
       <button class="button danger" id="stop" disabled>结束实机控制</button>
     </div>
     <p class="hint" id="live-channels">正在读取实机可用通道…</p>
+    <p class="hint" id="speed-limits">100% 对应原 VR 底盘最高速度；更高档位受整机轮速与各轴上限约束。左摇杆按下循环换档。</p>
+    <p class="hint">默认姿势为肩朝前、手腕回正、手臂紧凑 Z 字折叠。按住 X＋左摇杆按下回正左臂，按住 A＋右摇杆按下回正右臂；松开即保持，夹爪开合保持原样。</p>
     <p class="hint">左臂按住握把后以当前姿态对齐，手柄移动让手臂跟随，松开保持。需要逐关节调整时：单独长按 X 1.5 秒切换“左臂逐关节”，松开按键；短按 A 选择关节，按住左握把并拨左摇杆前后低速调整。再次单独长按 X 返回手部跟随，再松开重握。原受限通道继续受限。</p>
     <p class="status" id="status" role="status">等待检查完成</p>
   </section>
@@ -65,15 +68,22 @@
 
   <section class="card" aria-labelledby="map-title">
     <h2 id="map-title">手柄映射</h2>
+    <div class="controller-guides">
+      <canvas id="controls-left" width="512" height="384" aria-label="左手柄X、Y、摇杆、扳机和握把位置与按下状态"></canvas>
+      <canvas id="controls-right" width="512" height="384" aria-label="右手柄A、B、摇杆、扳机和握把位置与按下状态"></canvas>
+    </div>
+    <p class="hint">进入 VR 后，相同按键图会跟随左右虚拟手显示；按下的按键亮起。左手 X／Y，右手 A／B。</p>
     <table class="map">
       <tr><th>左摇杆</th><td>前后：前进／后退；左右：左转／右转。松开立即停车</td></tr>
-      <tr><th>左摇杆按下</th><td>底盘快／慢档切换（慢档 50%）</td></tr>
+      <tr><th>左摇杆按下</th><td>速度档位循环：50%、100%、200%、300%…直至当前整机上限</td></tr>
       <tr><th>右摇杆</th><td>左右：头部转向；前推抬头，后拉低头</td></tr>
       <tr><th>右摇杆按下</th><td>手臂精细模式（位移比例减半）</td></tr>
       <tr><th>左／右 握把</th><td>按住：同侧机械臂跟随手柄。按下瞬间自动对齐，松开手臂停住；松开挪手再按下即重新对齐</td></tr>
       <tr><th>左／右 扳机</th><td>按深浅控制夹爪开合；夹到物体保持轻夹，松开扳机张开</td></tr>
       <tr><th>X 或 A 短按</th><td>重新校准：以现在面对的方向为正前方，并把画面摆到眼前（握把按住时无效）</td></tr>
-      <tr><th>X 单独长按 1.5 秒</th><td>切换左臂逐关节／手部跟随；逐关节时 A 选择关节，按住左握把＋左摇杆前后调整（最多6°/s，再乘速度比例）。切换／选择前松开握把和摇杆</td></tr>
+      <tr><th>X＋左摇杆按下</th><td>按住回正左臂至默认 Z 字折叠姿势；松开保持，夹爪不变</td></tr>
+      <tr><th>A＋右摇杆按下</th><td>按住回正右臂至默认 Z 字折叠姿势；松开保持，夹爪不变</td></tr>
+      <tr><th>X 单独长按 1.5 秒</th><td>切换左臂逐关节／手部跟随；逐关节时 A 选择关节，按住左握把＋左摇杆前后调整（速度随档位变化，最高6°/s）。切换／选择前松开握把和摇杆</td></tr>
       <tr><th>Y</th><td>短按按当前视线摆屏幕（含上下角度）；按住 Y + 右摇杆，上下左右微调屏幕，机器人保持</td></tr>
       <tr><th>B</th><td>结束实机控制，关节保持、底盘停车；留在实机模式，视频和三视图继续显示</td></tr>
     </table>
@@ -81,6 +91,7 @@
   </section>
 </main>
 <script src="/assets/vr-mapping.js"></script>
+<script src="/assets/vr-controls.js"></script>
 <script src="/assets/vr-model.js"></script>
 <script src="/assets/vr-preview.js"></script>
 <script src="/assets/vr.js"></script>

@@ -19,6 +19,9 @@ h2{margin:0 0 12px;font-size:17px}
 .grid label.toggle{flex-direction:row;align-items:center}
 .confirm{display:block;margin:12px 0;padding:10px 12px;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa}
 input[type=range]{width:100%}
+.controller-guides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.controller-guides canvas{display:block;width:100%;height:auto;border-radius:8px}
+@media(max-width:600px){.controller-guides{grid-template-columns:minmax(0,1fr)}}
 select{padding:5px 6px;font:inherit}
 .button{display:inline-block;padding:9px 16px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);font:inherit;text-decoration:none;cursor:pointer}
 .button.primary{background:var(--accent);border-color:var(--accent);color:#fff}

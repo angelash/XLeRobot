@@ -21,6 +21,7 @@ from .torque_control import EXPECTED, read_registers, word
 from .upstream_teleop import UpstreamTeleop, forward, inverse, neutral
 from . import vr_kinematics
 from . import vr_policy
+from . import vr_actions
 
 LEASE_S = .65
 MAX_SESSION_S = 1200
@@ -31,7 +32,7 @@ ACTIONS = frozenset(['base.' + x for x in ('forward', 'back', 'left', 'right')] 
                     ['arm.' + x for x in ARM_ACTIONS] +
                     [f'joint.{i}.{sign}' for i in range(1, 7) for sign in ('plus', 'minus')])
 MODES = ('keys', 'vr')
-# VR follows the per-axis settings; these only cap what a setting may request.
+# Saved per-axis rates define 100%; VR gears scale them within these ceilings.
 VR_MAX_RATE_DEG_S = 45.
 VR_MAX_GRIP_RAW_S = 400
 # Stick values are stepped so the wheel direction/ratio windows see stable commands.
@@ -67,8 +68,9 @@ class WebTeleop:
         self._reset_vr()
 
     def _reset_vr(self):
-        self.vr = {'base': (0., 0.), 'head': (0., 0.), 'arms': {}, 'grip': {}, 'ratio': 1., 'jog': None}
+        self.vr = {'base': (0., 0.), 'head': (0., 0.), 'arms': {}, 'grip': {}, 'ratio': 1., 'jog': None, 'home': {}}
         self.vr_arms = {side: {'state': 'idle', 'reason': None} for side in ('left', 'right')}
+        self.vr_home = {side: {'state': 'idle', 'reason': None} for side in ('left', 'right')}
         self.vr_grip = {side: {'active': False, 'target': None, 'hold': None, 'reason': None}
                         for side in ('left', 'right')}
 
@@ -83,7 +85,9 @@ class WebTeleop:
                 'grip': {s: {'active': g['active'], 'holding': g['hold'] is not None, 'reason': g['reason']}
                          for s, g in self.vr_grip.items()},
                 'ratio': self.vr['ratio'], 'tick_ms': self.tick_ms, 'disabled': dict(self.vr_disabled),
-                'jog': self.vr['jog'], 'feedback': self.pose_feedback()}
+                'jog': self.vr['jog'], 'feedback': self.pose_feedback(),
+                'home': {s: {k: v.get(k) for k in ('state', 'reason')} for s, v in self.vr_home.items()},
+                'speed_limits': vr_actions.speed_limits(self.runtime)}
         return result
 
     def pose_feedback(self):
@@ -181,13 +185,22 @@ class WebTeleop:
                                   'joints': {str(i): {'enabled': v is None, 'reason': v,
                                              'position': motors.get((port, i), {}).get('position')}
                                              for i, v in joints.items()}}
+                home_reason = reason or unavailable(port, range(1, 6))
+                try:
+                    targets = vr_actions.home_targets(r, port)
+                except (ValueError, KeyError, TypeError) as exc:
+                    home_reason = home_reason or str(exc)
+                    targets = None
+                channels[side].update(home_ready=not bool(home_reason), home_reason=home_reason,
+                                      home_targets=targets)
             for name, port, ids in (('head', 'COM3', (7, 8)), ('base', 'COM4', (9, 10))):
                 reason = disabled.get(name) or unavailable(port, ids)
                 channels[name] = {'enabled': not bool(reason), 'reason': reason}
             return {'can_start': complete and not busy and any(c['enabled'] for c in channels.values()),
                     'reason': '已有控制或任务占用' if busy else '需两块控制板与16电机完整应答' if not complete else None,
                     'channels': channels, 'prepares_current_pose_on_start': True,
-                    'active': self.active, 'read_only': True, 'feedback': self.pose_feedback()}
+                    'active': self.active, 'read_only': True, 'feedback': self.pose_feedback(),
+                    'speed_limits': vr_actions.speed_limits(r)}
 
     def start(self, confirmed=False, mode='keys'):
         r = self.runtime
@@ -272,7 +285,7 @@ class WebTeleop:
             return self.snapshot()
 
     def vr_input(self, session_id, seq, base=(0., 0.), head=(0., 0.), arms=None, grip=None,
-                 scale=.5, ratio=1., jog=None):
+                 scale=.5, ratio=1., jog=None, home=None):
         """Replace the complete VR state. Hand poses are displacements from the
         client's grip anchor; the robot-side anchor is taken on the next tick."""
         r = self.runtime
@@ -284,6 +297,13 @@ class WebTeleop:
                 raise ValueError('输入序号过期，未续租或执行')
             arms = {k: v for k, v in (arms or {}).items() if v is not None}
             grip = {k: v for k, v in (grip or {}).items() if v is not None}
+            home = home or {}
+            if (not isinstance(home, dict) or set(home) - {'left', 'right'}
+                    or any(type(v) is not bool for v in home.values())):
+                raise ValueError('默认姿势输入格式错误')
+            home = {s: True for s, held in home.items() if held}
+            if home and (any(base) or jog is not None or set(home) & (set(arms) | set(grip))):
+                raise ValueError('回正时底盘停车，同侧手臂／夹爪不接收其他输入')
             numbers = [*base, *head, scale, ratio, *grip.values()]
             for a in arms.values():
                 numbers += [*a['pos'], a['pitch'], a['roll']]
@@ -300,7 +320,7 @@ class WebTeleop:
                     isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in numbers):
                 raise ValueError('VR输入格式错误')
             if (len(base) != 2 or len(head) != 2 or any(abs(x) > 1 for x in (*base, *head))
-                    or not .2 <= scale <= 1 or not .25 <= ratio <= 2
+                    or not .2 <= scale <= vr_actions.MAX_SCALE or not .25 <= ratio <= 2
                     or any(not 0 <= g <= 1 for g in grip.values())
                     or (jog is not None and abs(jog['value']) > 1)
                     or any(len(a['pos']) != 3 or abs(a['pitch']) > 180 or abs(a['roll']) > 180
@@ -314,7 +334,7 @@ class WebTeleop:
                                     'pitch': float(a['pitch']), 'roll': float(a['roll']),
                                     'orient': bool(a.get('orient', True))} for k, a in arms.items()},
                        'grip': {k: float(v) for k, v in grip.items()}, 'ratio': float(ratio),
-                       'jog': dict(jog) if jog is not None else None}
+                       'jog': dict(jog) if jog is not None else None, 'home': home}
             # A released drive stick stops the wheels now, not on the next tick.
             if not any(self.vr['base']) and r.wheels_commanded:
                 r._drive_base(0, 0)
@@ -424,12 +444,13 @@ class WebTeleop:
             if not ref or ref.get('closed_raw') == ref.get('open_raw'):
                 raise ValueError('夹爪开合端点未确认，请使用第6关节正负向按钮')
             direction = 1 if ref['closed_raw'] > ref['open_raw'] else -1
-        # Per-axis settings remain an upper bound; browser speed is lower.
+        # The browser scales the saved 100% rate within this mode's ceiling.
         cap = 12. if self.mode == 'keys' else VR_MAX_RATE_DEG_S
         if rate_cap is not None:
             cap = min(cap, rate_cap)
         speed = min(cap, cfg['joint_rate_deg_s']) if i != 6 else min(100., cfg['grip_raw_s']) * 360 / 4096
-        r._direct(port, i, value * speed * self.scale * direction, dt)
+        rate = min(cap, speed * self.scale) if i != 6 else min(VR_MAX_GRIP_RAW_S * 360 / 4096, speed * self.scale)
+        r._direct(port, i, value * rate * direction, dt)
 
     def _apply(self, dt):
         r = self.runtime; a = self.actions; touched = set()
@@ -471,8 +492,9 @@ class WebTeleop:
             for i in (9, 10):
                 readings[i] = word(self._read('COM4', i), 56)
             peak = max(abs(n) for n in r.wheel_command(v, omega).values())
-            if peak > 160:
-                v *= 160 / peak; omega *= 160 / peak
+            limit = vr_actions.speed_limits(r)['base_max_raw'] if self.mode == 'vr' else 160
+            if peak > limit:
+                v *= limit / peak; omega *= limit / peak
             command = r.wheel_command(v, omega)
             signature = tuple(command[i] for i in (9, 10))
             if self.base_window and self.base_window['signature'] == signature:
@@ -507,6 +529,12 @@ class WebTeleop:
             if side in self.vr_disabled:
                 self.vr_arms[side] = {'state': 'unavailable', 'reason': self.vr_disabled[side]}
                 continue
+            if v['home'].get(side):
+                self._vr_home(side, port, dt, touched)
+                self.vr_arms[side] = {k: self.vr_home[side].get(k) for k in ('state', 'reason')}
+                self._vr_grip(side, port, None, dt, touched)
+                continue
+            self.vr_home[side] = {'state': 'idle', 'reason': None}
             if v['jog'] is not None:
                 self.vr_arms[side] = {'state': 'idle', 'reason': None}
                 if v['jog']['side'] == side:
@@ -523,8 +551,45 @@ class WebTeleop:
             if key not in touched:
                 r._hold_one(key); r.direct_targets.pop(key, None)
         drive, turn = v['base']
-        self._base(0. if 'base' in self.vr_disabled else drive * -.04 * self.scale,
-                   0. if 'base' in self.vr_disabled else turn * .25 * self.scale)
+        velocity, omega = vr_actions.base_twist(r, drive, turn, self.scale)
+        self._base(0. if 'base' in self.vr_disabled or v['home'] else velocity,
+                   0. if 'base' in self.vr_disabled or v['home'] else omega)
+
+    def _vr_home(self, side, port, dt, touched):
+        """Held button action on this side only; release uses the normal hold path."""
+        r = self.runtime
+        state = self.vr_home[side]
+        if state['state'] == 'idle':
+            reason = self._unusable(port, range(1, 6))
+            try:
+                if reason:
+                    raise ValueError(reason)
+                goals = vr_actions.home_targets(r, port)
+            except (ValueError, KeyError, TypeError) as exc:
+                self.vr_home[side] = {'state': 'unavailable', 'reason': str(exc)}
+                return
+            state = self.vr_home[side] = {'state': 'homing', 'reason': None, 'goals': goals,
+                'targets': {i: float(word(self._read(port, i), 56)) for i in range(1, 6)}}
+        if state['state'] != 'homing':
+            return
+        positions = {i: word(self._read(port, i), 56) for i in range(1, 6)}
+        if all(abs(state['goals'][i] - positions[i]) <= 6 for i in positions):
+            state['state'] = 'home_complete'
+            return
+        touched.update((port, i) for i in positions)
+        gaps = {i: state['goals'][i] - state['targets'][i] for i in positions}
+        fraction = 1.
+        for i, gap in gaps.items():
+            rate = min(VR_MAX_RATE_DEG_S, r.settings.axis(port, i)['joint_rate_deg_s'] * self.scale)
+            step = rate * dt * 4096 / 360
+            if abs(gap) > step:
+                fraction = min(fraction, step / abs(gap))
+        proposal = {i: state['targets'][i] + fraction * gap for i, gap in gaps.items()}
+        if any(abs(proposal[i] - positions[i]) > r.settings.axis(port, i)['follow_delta_raw'] - 8 for i in positions):
+            return
+        for i, target in proposal.items():
+            if r._goal(port, i, target):
+                state['targets'][i] = target
 
     def _unusable(self, port, ids):
         r = self.runtime
@@ -605,7 +670,7 @@ class WebTeleop:
                 continue
             k = 1.
             for i in group:
-                rate = min(VR_MAX_RATE_DEG_S, r.settings.axis(port, i)['joint_rate_deg_s']) * self.scale
+                rate = min(VR_MAX_RATE_DEG_S, r.settings.axis(port, i)['joint_rate_deg_s'] * self.scale)
                 step = rate * dt * 4096 / 360
                 if abs(gaps[i]) > step:
                     k = min(k, step / abs(gaps[i]))
@@ -645,7 +710,7 @@ class WebTeleop:
             if (desired - g['hold']) * closing > -8:
                 return  # Still pressing past the contact point: keep the light squeeze.
             g['hold'] = None
-        rate = min(VR_MAX_GRIP_RAW_S, r.settings.axis(port, 6)['grip_raw_s']) * self.scale
+        rate = min(VR_MAX_GRIP_RAW_S, r.settings.axis(port, 6)['grip_raw_s'] * self.scale)
         gap = desired - g['target']
         if abs(gap) < 1:
             return

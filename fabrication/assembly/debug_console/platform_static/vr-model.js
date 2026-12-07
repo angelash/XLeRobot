@@ -90,12 +90,15 @@
     return {faces:out,gripper:jaws,frame,points,gap:tool.gap,
       pitch:M.wrap(M.PSI_OFFSET-a.lift-a.elbow-a.wrist),roll:M.wrap(a.roll||0)};
   }
-  function hand(side,grip=0,engaged=false) {
+  function hand(side,grip=0,engaged=false,pad={}) {
     const tool=gripper(side,grip,engaged),out=[...tool.faces];
     box(out,[-.031,0,-.025],[.038,.033,.070],C.dark,'handle');
-    box(out,[-.022,-.019,-.025],[.020,.006,.037],C[side],'grip-button');
-    box(out,[-.014,0,.019],[.019,.028,.012],C.black,'trigger');
-    cylinder(out,[-.033,0,.029],[0,0,1],.009,.009,C[side],'thumbstick');
+    box(out,[-.022,-.019,-.025],[.020,.006,.037],pad.squeeze?C.top:C[side],'grip-button');
+    box(out,[-.014,0,.019],[.019,.028,.012],grip>.05?C.top:C.black,'trigger');
+    cylinder(out,[-.033,0,.029],[0,0,1],.009,.009,pad.stickPress?C.top:C[side],'thumbstick');
+    const mirror=side==='left'?1:-1;
+    cylinder(out,[-.052,mirror*.013,.026],[0,0,1],.006,.006,pad.primary?C.top:C[side],'face-primary');
+    cylinder(out,[-.036,mirror*.018,.026],[0,0,1],.006,.006,pad.secondary?C.top:C[side],'face-secondary');
     // A small fixed tripod labels the tool's forward / jaw / top directions by
     // distinct positions and colours; it rotates with the grip pose, never yaw-only.
     const origin=[-.060,0,.008];
