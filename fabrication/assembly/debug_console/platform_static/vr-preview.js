@@ -1,8 +1,11 @@
 'use strict';
 // Shared Canvas projection. Normal page updates run in an OffscreenCanvas
 // worker so detailed model painting cannot stall XR tracking or input leases.
-if (typeof importScripts === 'function' && typeof document === 'undefined')
-  importScripts('vr-mapping.js', 'vr-model.js');
+if (typeof importScripts === 'function' && typeof document === 'undefined') {
+  const version = new URL(self.location.href).searchParams.get('v');
+  const query = version ? '?v='+encodeURIComponent(version) : '';
+  importScripts('vr-mapping.js'+query, 'vr-model.js'+query);
+}
 (function(root) {
   const M = typeof module !== 'undefined' && module.exports ? require('./vr-mapping.js') : root.VRMapping;
   const Model = typeof module !== 'undefined' && module.exports ? require('./vr-model.js') : root.VRModel;

@@ -237,11 +237,15 @@ public class MainActivity extends Activity {
     private void open(boolean choose) {
         String host = host();
         if (host == null) return;
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + host + ":" + PORT + "/vr/"));
+        // A unique navigation prevents a browser from only focusing an old
+        // retained VR tab without loading the current page from Studio.
+        Uri page = Uri.parse("https://" + host + ":" + PORT + "/vr/")
+            .buildUpon().appendQueryParameter("open", Long.toString(System.currentTimeMillis())).build();
+        Intent intent = new Intent(Intent.ACTION_VIEW, page);
         intent.addCategory(Intent.CATEGORY_BROWSABLE);
         try {
             startActivity(choose ? Intent.createChooser(intent, "选择支持 WebXR 的浏览器") : intent);
-            show("已在浏览器打开 VR 遥控页。若提示证书不受信任，请先完成第②步，或在提示页选择继续访问。");
+            show("已请求打开新版 VR 页面；页面会自动检查更新。若提示证书不受信任，请先完成第②步，或在提示页选择继续访问。");
         } catch (ActivityNotFoundException e) {
             show("没有可用的浏览器。请在 PICO 商店安装 PICO 浏览器或 Wolvic。");
         }

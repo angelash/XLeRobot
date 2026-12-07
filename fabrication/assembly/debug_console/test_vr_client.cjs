@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const M = require('./platform_static/vr-mapping.js');
 const C = require('./platform_static/vr-controls.js');
+const U = require('./platform_static/vr-update.js');
 const Model = require('./platform_static/vr-model.js');
 const Preview = require('./platform_static/vr-preview.js');
 const source = fs.readFileSync(path.join(__dirname, 'platform_static/vr.js'), 'utf8');
@@ -16,7 +17,7 @@ const eventTarget = () => ({
   emit(name) { return Promise.all((this.listeners[name] || []).map(fn => fn())); },
 });
 
-async function page({delayStart = false, preview = false, feedback = null} = {}) {
+async function page({delayStart = false, preview = false, feedback = null,release = null} = {}) {
   const nodes = new Map(), calls = [], drawn = [];
   const drawing = new Proxy({measureText: s => ({width: s.length * 10}), fillText: s => drawn.push(s)},
     {get: (o, k) => o[k] || (() => {})});
@@ -29,6 +30,8 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); },
     querySelectorAll() { return []; },
     createElement() { return {getContext: name => name === '2d' ? drawing : gl}; }};
+  if(release)document.getElementById('vr-release').content=release;
+  let serverVersion=release;
   const inputs = ['left', 'right'].map(handedness => ({handedness, gripSpace: {handedness},
     gamepad: {axes: [0, 0, 0, 0], buttons: Array.from({length: 6}, () => ({pressed: false, value: 0}))}}));
   const session = {...eventTarget(), visibilityState: 'visible', inputSources: inputs,
@@ -42,15 +45,18 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
     const body = opts.body && JSON.parse(opts.body);
     if (opts.method === 'POST') calls.push({url, body});
     let data = {active: false, channels: {}, feedback};
+    if(url==='/api/platform/vr-version')data={schema:1,version:serverVersion};
     if (url === '/api/web/start') {
       data = delayStart ? await new Promise(resolve => { resolveStart = () => resolve(startReply()); }) : startReply();
     } else if (url === '/api/web/vr-input') data = {active: true, mode: 'vr', vr: {arms: {}, feedback}};
     return {ok: !url.includes('/camera/'), status: 503, json: async () => data};
   };
-  const window = {...eventTarget(), VRMapping: M, VRControls: C, VRModel: Model, VRPreview: Preview, isSecureContext: true};
+  const window = {...eventTarget(), VRMapping: M, VRControls: C, VRUpdates:U, VRModel: Model, VRPreview: Preview, isSecureContext: true};
+  const navigations=[];
+  const location={protocol:'http:',hostname:'localhost',href:'http://localhost/vr/',replace:url=>navigations.push(url)};
   const context = {window, document, navigator: {xr: {
     isSessionSupported: async () => true, requestSession: async () => session}},
-    localStorage: {getItem: () => null, setItem() {}}, location: {protocol: 'http:', hostname: 'localhost'},
+    localStorage: {getItem: () => null, setItem() {}}, location, URL,
     fetch, performance: {now: () => 0}, AbortController, setTimeout() {}, setInterval() {},
     XRWebGLLayer: function () {}, Float32Array, Uint8Array, console};
   vm.runInNewContext(source, context, {filename: 'vr.js'});
@@ -60,7 +66,8 @@ async function page({delayStart = false, preview = false, feedback = null} = {})
   await document.getElementById('enter').emit('click');
   const transform = {position: {x: 0, y: 1.6, z: 0}, orientation: {x: 0, y: 0, z: 0, w: 1}};
   const viewer = {transform, views: []};
-  return {api, session, calls, document, window, drawn, viewer,
+  return {api, session, calls, document, window, drawn, viewer,navigations,
+    setVersion(version){serverVersion=version;},
     async frame(time, visible = true) {
       session.frame(time, {getViewerPose: () => visible ? viewer : null,
         getPose: () => ({transform})});
@@ -80,6 +87,31 @@ async function arm(p) {
 }
 
 const tests = {
+  async 'a retained XR page detects a new release, keeps live control, and reloads after XR ends'() {
+    const p=await page({release:'a'.repeat(16)});await arm(p);
+    assert.equal(p.api.state().control,true);
+    p.setVersion('b'.repeat(16));await p.window.emit('focus');await settle();
+    assert.equal(p.api.state().updates.pending,true);assert.equal(p.navigations.length,0);
+    assert.equal(p.api.state().control,true);
+    await p.session.end();await settle();
+    assert.equal(p.calls.filter(c=>c.url==='/api/web/stop').length,1);
+    assert.deepEqual(p.navigations,['http://localhost/vr/?v='+'b'.repeat(16)]);
+  },
+  async 'a page restored from the background updates while idle without starting robot control'() {
+    const p=await page({release:'a'.repeat(16)});await p.session.end();await settle();
+    p.calls.length=0;p.setVersion('b'.repeat(16));
+    await p.window.emit('pageshow');await settle();
+    assert.equal(p.navigations.length,1);assert.equal(p.calls.length,0);
+  },
+  async 'a cancelled slow start completes its exact stop before an update reloads'() {
+    const p=await page({release:'a'.repeat(16),delayStart:true});await arm(p);
+    assert.equal(p.api.state().starting,true);
+    p.setVersion('b'.repeat(16));await p.window.emit('focus');await settle();
+    await p.session.end();assert.equal(p.navigations.length,0);
+    await p.resolveStart();await settle();
+    assert.equal(p.calls.filter(c=>c.url==='/api/web/stop').length,1);
+    assert.equal(p.navigations.length,1);
+  },
   async 'stick press cycles real speed multipliers and wraps at the configured ceiling'() {
     const p=await page({preview:true}); await p.frame(0);
     const values=[];

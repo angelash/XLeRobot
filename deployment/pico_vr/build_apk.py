@@ -18,8 +18,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 SOURCE = HERE / 'android'
-VERSION_CODE = 1
-VERSION_NAME = '1.0'
+VERSION_CODE = 2
+VERSION_NAME = '1.1'
 MIN_SDK, TARGET_SDK = 24, 29
 
 

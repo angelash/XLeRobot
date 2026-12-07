@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta id="vr-release" name="xlerobot-vr-version" content="__VR_RELEASE__">
 <title>PICO VR遥控 · XLeRobot Studio</title>
-<link rel="stylesheet" href="/assets/vr.css">
+<link rel="stylesheet" href="/assets/vr.css?v=__VR_RELEASE__">
 </head>
 <body>
 <main class="vr-shell">
@@ -53,6 +54,7 @@
     <p class="hint">默认姿势为肩朝前、手腕回正、手臂紧凑 Z 字折叠。只需长按 X 回正左臂，长按 A 回正右臂（按住 0.6 秒开始）；松开即保持，夹爪开合保持原样。</p>
     <p class="hint">左臂按住握把后以当前姿态对齐，手柄移动让手臂跟随，松开保持。需要逐关节调整时：短按 X 切换“左臂逐关节”；短按 A 选择关节，按住左握把并拨左摇杆前后低速调整。再次短按 X 返回手部跟随，再松开重握。原受限通道继续受限。</p>
     <p class="status" id="status" role="status">等待检查完成</p>
+    <p class="hint" id="update-status" role="status">正在核对页面版本…</p>
   </section>
 
   <section class="card" aria-labelledby="screen-title">
@@ -90,10 +92,11 @@
     <p class="hint">进入实机 VR 后直接操作，无需安全勾选或解锁。B 停止，松开操作后再动手柄即可继续。离页、头显追踪丢失或断网时停止；实体 Xbox 输入优先。</p>
   </section>
 </main>
-<script src="/assets/vr-mapping.js"></script>
-<script src="/assets/vr-controls.js"></script>
-<script src="/assets/vr-model.js"></script>
-<script src="/assets/vr-preview.js"></script>
-<script src="/assets/vr.js"></script>
+<script src="/assets/vr-mapping.js?v=__VR_RELEASE__"></script>
+<script src="/assets/vr-controls.js?v=__VR_RELEASE__"></script>
+<script src="/assets/vr-model.js?v=__VR_RELEASE__"></script>
+<script src="/assets/vr-preview.js?v=__VR_RELEASE__"></script>
+<script src="/assets/vr-update.js?v=__VR_RELEASE__"></script>
+<script src="/assets/vr.js?v=__VR_RELEASE__"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@
   let xr = null, refSpace = null, gl = null, renderer = null;
   let control = null, starting = null; // Pending starts are cancelled by every stop.
   let inFlight = false, lastSent = 0, rtt = null, robot = null, robotNote = '未开启';
+  let startsPending = 0, stopsPending = 0;
   let bodyYaw = 0, placement = null, fine = false, engageCounter = 0;
   let readiness = null, frameTime = null, screenAdjusted = false;
   let jogMode = false, jogJoint = 2, inputReady = true;
@@ -29,6 +30,23 @@
   let lastPads = {left: [], right: []};
   let previewWorker = null, previewBitmap = null, previewVersion = 0, previewKey = null;
   const previewRender = {worker: false, pending: false, frames: 0, drawMs: null, presentMs: null, error: null};
+  const loadedRelease = $('vr-release')?.content;
+  const updates = window.VRUpdates?.create({current:loadedRelease,
+    read:async()=>{
+      const response=await fetch('/api/platform/vr-version',{cache:'no-store',signal:timeout(2000)});
+      if(!response.ok)throw new Error('更新服务暂不可达');
+      return response.json();
+    },
+    canReload:()=>!xr && !control && !starting && !startsPending && !stopsPending && !inFlight && !document.hidden,
+    reload:version=>{
+      const url=new URL(location.href);url.searchParams.set('v',version);location.replace(url.href);
+    },
+    changed:s=>{
+      const version=s.current?.slice(0,8) || '待核对';
+      $('update-status').textContent=`页面版本 ${version} · `+(s.reloading?'正在加载新版…':
+        s.pending?(xr?'发现新版本，退出 VR 后自动更新':'发现新版本，结束控制后自动更新'):
+        s.error?'暂时无法检查更新，保留当前页面':'已是最新');
+    }});
 
   function newHand() { return {engage: 0, origin: null, orientationOrigin: null, relativeAngles: null,
     pad: {}, since: {}, tracked: false, pose: null, state: null, homeUsed: false, homeBlocked: false, homeActive: false}; }
@@ -167,7 +185,9 @@
     if (control || starting || !xr || xr.visibilityState !== 'visible' || document.hidden || hands.right.pad.secondary) return;
     if (settings.mode !== 'robot') { flash('当前是预演模式；在页面上选择“实机”后再开启'); return; }
     if (!inputReady || !Object.values(hands).some(h => h.tracked)) return;
+    if (updates?.state().pending) { robotNote='发现新版本，退出 VR 后自动更新'; return; }
     const attempt = starting = {session: xr};
+    startsPending++;
     robotNote = '正在连接实机…'; status(robotNote);
     try {
       const data = await post('/api/web/start', {mode: 'vr'}, {signal: timeout(20000)});
@@ -185,16 +205,19 @@
       robotNote = '开启失败：' + (e.name === 'AbortError' ? '控制服务连接超时，松开手柄后重试' : e.message);
       flash(robotNote, true);
     } }
-    finally { if (starting === attempt) starting = null; refreshButtons(); }
+    finally { startsPending--; if (starting === attempt) starting = null; refreshButtons(); updates?.apply(); }
   }
   function stopControl(reason) {
     const id = control?.id || null; control = null;
     starting = null; inputReady = false;
     for (const h of Object.values(hands)) { h.engage = 0; h.homeActive = false; }
     robotNote = reason;
-    if (id) post('/api/web/stop', {session_id: id}, {keepalive: true}).then(d => {
-      robot = d; acceptFeedback(d.vr?.feedback);
-    }).catch(() => {});
+    if (id) {
+      stopsPending++;
+      post('/api/web/stop', {session_id: id}, {keepalive: true}).then(d => {
+        robot = d; acceptFeedback(d.vr?.feedback);
+      }).catch(() => {}).finally(()=>{stopsPending--;updates?.apply();});
+    }
     else if (robot?.active && robot.mode === 'vr' && !xr) flash('本页没有持有该会话；请在开启它的页面或头显里结束');
     refreshButtons();
   }
@@ -239,12 +262,14 @@
         if (control !== session) return;
         stopControl('控制已结束：' + e.message); pulse(['left', 'right'], 1, 300);
       })
-      .finally(() => { inFlight = false; });
+      .finally(() => { inFlight = false; updates?.apply(); });
   }
 
   // ---------- XR session ----------
   async function enterVR() {
     if (xr) return;
+    await updates?.check();
+    if (updates?.state().pending || updates?.state().reloading) return;
     try {
       xr = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
     } catch (e) { status('无法进入 VR：' + e.message, true); return; }
@@ -277,8 +302,10 @@
     stopControl('已退出VR');
     xr = null; gl = null; renderer = null;
     frameTime = null;
+    for (const h of Object.values(hands)) { h.pad={};h.tracked=false;h.state=null;h.pose=null; }
     for (const c of Object.values(cams)) c.stop = true;
     status('已退出 VR'); refreshButtons();
+    updates?.check();
   }
 
   function onFrame(time, frame) {
@@ -661,9 +688,10 @@
     g.fillStyle = '#e8edf2'; g.font = 'bold 34px system-ui, sans-serif';
     const preview = settings.mode === 'preview';
     const head = preview ? '预演模式（不连机器人）' : control ? '实机控制中' : '实机控制未开启';
-    g.fillText(head, 28, 52);
+    g.fillText(head+(loadedRelease && window.VRUpdates?.valid(loadedRelease)?' · '+loadedRelease.slice(0,8):''), 28, 52);
     g.font = '24px system-ui, sans-serif'; g.fillStyle = control ? '#86efac' : '#fbbf24';
-    const hint = preview ? '离线预演；退出 VR 后在页面选择实机' : (robotNote || '直接操作手柄；B 停止');
+    const hint = updates?.state().pending ? '发现新版本，退出 VR 后自动更新' :
+      preview ? '离线预演；退出 VR 后在页面选择实机' : (robotNote || '直接操作手柄；B 停止');
     wrapText(g, hint, 28, 90, W - 56, 30);
     g.fillStyle = '#cbd5e1'; g.font = '23px system-ui, sans-serif';
     const lines = [];
@@ -733,7 +761,8 @@
   }
   function startPreviewWorker() {
     if (previewWorker || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
-    const worker = previewWorker = new Worker('/assets/vr-preview.js');
+    const worker = previewWorker = new Worker('/assets/vr-preview.js'+
+      (window.VRUpdates?.valid(loadedRelease)?'?v='+loadedRelease:''));
     previewRender.worker = true;
     worker.onmessage = event => {
       if (previewWorker !== worker) { event.data.bitmap.close(); return; }
@@ -768,18 +797,23 @@
   }
 
   // ---------- lifecycle ----------
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stopControl('页面切到后台，已停止'); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopControl('页面切到后台，已停止');
+    else updates?.check();
+  });
   window.addEventListener('pagehide', () => {
     stopControl('页面关闭，已停止'); previewWorker?.terminate(); previewWorker = null;
     previewRender.worker = false; previewRender.pending = false; previewBitmap?.close(); previewBitmap = null; previewKey = null;
   });
-  window.addEventListener('pageshow', startPreviewWorker);
+  window.addEventListener('pageshow', ()=>{startPreviewWorker();updates?.check();});
+  window.addEventListener('focus', ()=>updates?.check());
   bindSettings(); checkReady(); pollRobot(); pollReadiness();
   drawControllerGuides(); setInterval(drawControllerGuides,100);
   setInterval(() => { pollRobot(); pollReadiness(); }, 1500);
   const preview2d = $('preview-views');
   drawPreview(preview2d); previewVersion++; startPreviewWorker(); updatePreview(); setInterval(updatePreview, 200);
+  updates?.check();setInterval(()=>{if(!document.hidden)updates?.check();},5000);
   window.XLeRobotVR = {hands, sim, settings, payload, drawStatus, drawPreview, drawControllerGuides, displayModel, panelLayout,
     state: () => ({control: !!control, starting: !!starting, robot, robotNote, readiness, jogMode, jogJoint, inputReady,
-      feedbackAgeMs: feedbackAge(), previewRender:{...previewRender}, xrActive: !!xr, placement: placement ? Array.from(placement) : null})};
+      feedbackAgeMs: feedbackAge(), previewRender:{...previewRender}, updates:updates?.state(), xrActive: !!xr, placement: placement ? Array.from(placement) : null})};
 })();

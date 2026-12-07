@@ -176,7 +176,7 @@ try {
             # interpreter and it exits before pytest prints anything.
             [System.IO.File]::WriteAllText($testOutput, '')
             & $python -m pytest -q -p no:cacheprovider `
-                fabrication/assembly/debug_console/test_vr_teleop.py fabrication/assembly/debug_console/test_web_teleop.py `
+                fabrication/assembly/debug_console/test_vr_teleop.py fabrication/assembly/debug_console/test_vr_release.py fabrication/assembly/debug_console/test_web_teleop.py `
                 fabrication/assembly/debug_console/test_studio_tls.py fabrication/assembly/debug_console/test_platform.py `
                 fabrication/assembly/debug_console/test_original_teleop.py fabrication/assembly/debug_console/test_control_runtime.py `
                 fabrication/assembly/debug_console/test_write_confirmation.py *>&1 | Tee-Object -FilePath $testOutput | Select-Object -Last 3 | ForEach-Object { Log $_ }

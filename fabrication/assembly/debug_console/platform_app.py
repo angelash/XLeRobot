@@ -373,9 +373,23 @@ def web_teleop_view():
 @app.get('/vr/')
 def vr_view():
     # Top-level WebXR page; Studio may also embed it with xr-spatial-tracking allowed.
-    return FileResponse(STATIC/'vr.html', headers={
+    from . import vr_release
+    try:
+        html, manifest = vr_release.page(STATIC)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(503, 'VR页面正在更新，请稍后重试') from exc
+    return HTMLResponse(html, headers={
         'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN',
-        'Permissions-Policy': 'xr-spatial-tracking=(self)'})
+        'Permissions-Policy': 'xr-spatial-tracking=(self)',
+        'X-XLeRobot-VR-Version': manifest['version']})
+
+@app.get('/api/platform/vr-version')
+def vr_version():
+    from . import vr_release
+    try:
+        return vr_release.release(STATIC)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(503, 'VR页面正在更新，请稍后重试') from exc
 
 @app.get('/vr')
 def vr_redirect():return RedirectResponse('/vr/')
