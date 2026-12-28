@@ -24,8 +24,11 @@ runtime = PreviewRuntime() if os.environ.get('XLEROBOT_PREVIEW_ONLY')=='1' else 
 @asynccontextmanager
 async def lifespan(app):
     runtime.start()
-    yield
-    runtime.close()
+    try:
+        yield
+    finally:
+        runtime.close()
+        await asyncio.to_thread(demo_recorder.close)
 
 app = FastAPI(title="XLeRobot Hardware Desk v2", lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=STATIC),name='static')
@@ -342,6 +345,42 @@ def set_camera(camera,state,frames=None):
 
 from .camera_snapshot import CameraSnapshots
 camera_snapshots = CameraSnapshots()
+from deployment.demos.recording import Recorder
+demo_recorder = Recorder(Path(os.environ.get('XLEROBOT_PLATFORM_DATA', ROOT/'platform-data'))/'demos', camera_snapshots)
+runtime.demo = demo_recorder
+
+
+class DemoStart(BaseModel):
+    task: str = Field(min_length=1, max_length=120)
+    seconds: int = Field(default=60, ge=1, le=600)
+    fps: int = Field(default=15, ge=1, le=30)
+
+
+class DemoStop(BaseModel):
+    id: str = Field(pattern='^[a-f0-9]{32}$')
+
+
+@app.get('/api/demos/status')
+def demo_status():
+    return demo_recorder.status()
+
+
+@app.post('/api/demos/start')
+def demo_start(payload: DemoStart):
+    if isinstance(runtime, PreviewRuntime):
+        raise HTTPException(409, '预览模式无法采集真实演示')
+    try:
+        return demo_recorder.start(payload.task, payload.seconds, payload.fps)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post('/api/demos/stop')
+def demo_stop(payload: DemoStop):
+    try:
+        return demo_recorder.stop(payload.id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 from .obstacle_gate import PerceptionGate
 runtime.perception_gate = PerceptionGate()
 runtime.agent.shared_frame = lambda camera: camera_snapshots.latest(camera, max_age=1.0).jpeg

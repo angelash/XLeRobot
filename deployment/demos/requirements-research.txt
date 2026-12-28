@@ -1,0 +1,16 @@
+# Workstation only. Validated on Windows x64 / CPython 3.13.
+lerobot[dataset,training,smolvla,feetech]==0.7.1
+datasets==4.8.5
+pyarrow==25.0.1
+pandas==2.3.3
+torch==2.15.0
+torchvision==0.29.2
+transformers==5.22.2
+tokenizers==0.23.3
+numpy==2.5.5
+scipy==1.18.1
+mujoco==4.2.0
+ruckig==0.19.4
+mcap==1.7.0
+pyzmq==27.3.0
+hatchling==1.33.0

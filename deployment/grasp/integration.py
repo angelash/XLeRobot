@@ -130,6 +130,14 @@ def install(app, *, data_dir, allowed_origins=None, controller='http://127.0.0.1
     async def runs():
         return await call(service.runs)
 
+    @router.get('/wrist-calibrations')
+    async def wrist_calibrations():
+        return await call(service.wrist_calibrations)
+
+    @router.post('/runs/{run_id}/review')
+    async def review_run(run_id: str, request: Request):
+        return await call(service.review_run,run_id,await body(request))
+
     @router.get('/runs/{run_id}/{name}')
     async def run_file(run_id: str, name: str):
         path = await call(service.run_file, run_id, name)

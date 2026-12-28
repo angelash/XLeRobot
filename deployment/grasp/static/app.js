@@ -30,7 +30,7 @@ function render(s){
     fact('跟踪耗时',s.tracking_ms_median!=null?`中位 ${s.tracking_ms_median}ms`:'—')+
     fact('控制会话',ex.active?`进行中 · ${ex.steps}步`:ex.reachable===false?'控制服务无响应':`空闲${ex.ended?' · 上次：'+esc(ex.ended):''}`,ex.reachable===false?'bad':'')+
     fact('尝试',b.attempt||'—')+
-    fact('上次结果',r?(r.ok?`成功 · ${r.seconds??'—'}秒 · ${r.steps??'—'}步`:'未完成：'+esc(r.error)):'—',r?(r.ok?'ok':'bad'):'');
+    fact('上次结果',r?(r.ok?`程序通过 · ${r.seconds??'—'}秒 · ${r.steps??'—'}步`:'未完成：'+esc(r.error)):'—',r?(r.ok?'ok':'bad'):'');
   $('events').innerHTML=(b.events||[]).slice(-12).reverse().map(e=>`<p><b>${esc(e.t)}s</b> ${esc(e.kind==='phase'?(PHASES[e.phase]||e.phase)+'：'+(e.note||''):e.kind==='step'?(e.label||'动作')+(e.contact?'（受阻）':''):e.kind==='base'?(e.label||'底盘')+' 估计'+e.estimate_cm+'cm'+(e.contact?'（卡住停车）':''):e.kind==='verify'?'提起核对：'+(e.why||''):e.kind==='contact'?'夹爪接触 '+e.grip:e.kind==='lateral'?'横向误差 '+e.err+'px → 肩水平'+e.dpan:e.kind)}</p>`).join('');
   $('target').textContent=t.active?`已选目标（${s.selection_source&&s.selection_source.startsWith('local')?'本地识别':'人工/大模型框选'}），跟踪${t.ok?'正常':'丢失'}`:'尚未选目标';
   renderKnowledge(s.knowledge);
@@ -43,9 +43,48 @@ function render(s){
   if(!s.cameras_on&&streaming){$('live').removeAttribute('src');streaming=false;}
 }
 async function refresh(){try{render(await request('/status'));}catch(e){$('state').textContent='连接失败';$('state').className='pill bad';}}
-async function loadRuns(){try{const runs=await request('/runs');$('runs').innerHTML=runs.slice(0,3).map(r=>{const res=r.result||{};
-  const shots=(r.keyframes||[]).map(k=>(k.files||[]).find(f=>f.includes('overlay'))||(k.files||[])[0]).filter(Boolean).slice(0,12);
-  return `<div class="run"><p><b>${esc(r.id)}</b> ${res.ok?'<span class="ok">成功</span>':'<span class="bad">'+esc(res.error||'未完成')+'</span>'}</p><div class="thumbs">${shots.map(f=>`<a href="${API}/runs/${encodeURIComponent(r.id)}/${encodeURIComponent(f)}" target="_blank"><img loading="lazy" src="${API}/runs/${encodeURIComponent(r.id)}/${encodeURIComponent(f)}" alt="${esc(f)}"></a>`).join('')}</div></div>`;}).join('')||'<p class="hint">暂无记录</p>';}catch(e){}}
+let lastRuns='';
+async function loadRuns(){
+  const list=$('runs');
+  try {
+    const runs=await request('/runs');
+    const signature=JSON.stringify(runs);
+    if(document.querySelectorAll('#runs details[open]').length||signature===lastRuns)return;
+    list.innerHTML=runs.slice(0,12).map(r=>{
+      const res=r.result||{};
+      const shots=(r.keyframes||[]).flatMap(k=>k.files||[]);
+      const status={success:'实物成功',failure:'实物失败',unknown:'结果未知'}[r.review?.outcome]||'待复核';
+      const control=r.result&&r.id.includes('-pick-place')&&!res.rehearsal?
+        `<p>${status} · ${esc(r.review?.note||'')} ${r.review?.outcome==='failure'&&res.ok?' · 程序误报':''}</p>
+         <details><summary>复核物体结果</summary><form data-review="${esc(r.id)}">
+         <label>依据 <select name="source"><option value="side_view">独立侧视</option><option value="operator">现场观察</option></select></label>
+         <label>结论 <select name="outcome"><option value="unknown">未知</option><option value="failure">失败</option><option value="success">完整成功</option></select></label>
+         <label>离桌、保持、落点及撤爪证据 <input required maxlength="500" name="note"></label>
+         <button>保存复核</button></form></details>`:'';
+      const images=shots.map(file=>{
+        const src=`${API}/runs/${encodeURIComponent(r.id)}/${encodeURIComponent(file)}`;
+        return `<a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="${esc(file)}"></a>`;
+      }).join('');
+      return `<div class="run"><p><b>${esc(r.id)}</b> ${res.ok?'程序通过':esc(res.error||'未完成')}</p>
+        <p>${esc(r.recording_error||'')}</p>${control}<div class="thumbs">${images}</div></div>`;
+    }).join('')||'<p class="hint">暂无记录</p>';
+    lastRuns=signature;
+  } catch(error){notice(error.message);}
+}
+$('runs').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const form=e.target, button=form.querySelector('button');
+  button.disabled=true;
+  try{
+    await request(`/runs/${encodeURIComponent(form.dataset.review)}/review`,Object.fromEntries(new FormData(form)));
+    form.closest('details').open=false;
+    await loadRuns();
+  } catch(error){notice(error.message);}
+  finally{button.disabled=false;}
+});
+request('/wrist-calibrations').then(items=>{
+  for(const item of items)$('intrinsics').add(new Option(`已采用 ${item.focal_px.toFixed(1)} px · ${item.image_size.join('×')}`,item.id));
+}).catch(e=>notice(e.message));
 async function act(button,path,body,timeout){if(busy)return null;busy=true;if(button)button.disabled=true;notice('');let out=null;
   try{out=await request(path,body||{},timeout);}catch(e){notice(e.name==='AbortError'?'请求超时，请刷新确认状态':e.message);}finally{busy=false;refresh();}return out;}
 function drawBox(box,dashed){const c=$('pick'),g=c.getContext&&c.getContext('2d');if(!g)return;g.clearRect(0,0,640,480);if(!box)return;
@@ -62,7 +101,7 @@ $('use-proposal').addEventListener('click',async e=>{if(!proposal)return;const o
 $('clear').addEventListener('click',e=>act(e.currentTarget,'/clear'));
 $('survey').addEventListener('click',e=>act(e.currentTarget,'/survey',{confirmed:$('confirm').checked}));
 $('run').addEventListener('click',e=>act(e.currentTarget,'/run',{confirmed:$('confirm').checked,options:{place_lateral_cm:Number($('lateral').value)||0,place_forward_cm:Number($('forward').value)||0,end_pose:$('end-pose').value,stop_after:$('mode').value==='inserted'?'inserted':null,
-  object:$('object').value||'plug',auto_select:$('auto-select').checked,...($('reverse-auth').value.trim()?{reverse_authorization:$('reverse-auth').value.trim()}:{})}}));
+  object:$('object').value||'plug',intrinsics_id:$('intrinsics').value,auto_select:$('auto-select').checked,...($('reverse-auth').value.trim()?{reverse_authorization:$('reverse-auth').value.trim()}:{})}}));
 $('locate').addEventListener('click',e=>act(e.currentTarget,'/locate',{object:$('object').value||'plug'}));
 $('reposition').addEventListener('click',e=>act(e.currentTarget,'/reposition',{confirmed:$('confirm').checked,back_cm:Number($('back-cm').value)||0,authorization:$('reverse-auth').value.trim()}));
 $('stop').addEventListener('click',async()=>{try{await request('/stop',{},4000);notice('已发送停止');}catch(e){notice('停止请求失败：'+e.message+'；请按手柄任意键');}refresh();});

@@ -533,6 +533,7 @@ class OriginalRuntime(ControlRuntime):
             if self.control_profile=='web':self.web_control.require_live_input()
             write_register(p,i,46,encode_velocity(command[i]),2)
         self.wheel_goals=[command[9],command[10]];self.engine.wheels=list(self.wheel_goals)
+        self.demo_event('wheel_written',goals=self.wheel_goals.copy())
 
     def whole_robot_setup(self):
         manual=self.manual_calibration.snapshot()
@@ -794,6 +795,7 @@ class OriginalRuntime(ControlRuntime):
             self.tick_time=stamp
             self.check_watchdog()
             if self.controller['paused']:return
+            self.demo_event('input',source=source,intent=intent)
             previous={s:dict(q) for s,q in self.engine.q.items()}
             if self.control_profile!='original_joint':self.engine.step(raw,dt)
             else:self.engine.last_input=intent
@@ -998,6 +1000,7 @@ class OriginalRuntime(ControlRuntime):
         write_register(p,i,46,min(1000,max(1,int(speed))),2)
         if self.control_profile=='web':self.web_control.require_live_input()
         write_register(p,i,42,target,2)
+        self.demo_event('goal_written',port=port,joint=i,position=pos,goal=target)
         self.feedback_window.setdefault(key,{'origin':pos,'at':time.monotonic()})
         self.last_command={'port':port,'id':i,'label':e['label'],'origin':pos,'target':target,'outcome':'pending','time':now()}
         self.log('command',e['label']+f'：{pos} → {target}',port=port,id=i,origin=pos,target=target,profile=self.control_profile)

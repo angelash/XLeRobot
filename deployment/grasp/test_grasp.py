@@ -233,6 +233,24 @@ def service(tmp_path):
     s.track_stop.set()
 
 
+def test_adopted_wrist_profile_and_result_evidence(service):
+    from deployment.grasp.service import RunRecorder
+    from deployment.grasp.mask_review import compare
+    data={'id':'test','kind':'intrinsics','camera':'cam2','status':'adopted','meets_threshold':True,
+          'data':{'K':[[500,0,320],[0,501,240],[0,0,1]],'views':15,'image_size':[640,480]}}
+    service.calibration_provider=lambda:[data,dict(data,status='candidate'),dict(data,camera='cam1')]
+    assert service.wrist_calibrations()==[{'id':'test','image_size':[640,480],'focal_px':501}]
+    attempts=[RunRecorder(service.root/'runs',service,'pick-place') for _ in range(2)]
+    assert attempts[0].dir!=attempts[1].dir
+    attempts[0].finish({'ok':True,'verdict_source':'controller'},{'result':None})
+    receipt=service.review_run(attempts[0].dir.name,{'outcome':'failure','note':'未离桌','source':'side_view'})
+    assert receipt['program_pass'] and receipt['outcome']=='failure'
+    assert any(item['review']==receipt for item in service.runs())
+    fingers=np.ones((20,20),bool)
+    report,_=compare(fingers,fingers=fingers,truth=np.zeros_like(fingers))
+    assert report['outcome']=='unknown' and not report['grasp_verified']
+
+
 def test_service_validates_requests_and_records_keyframes(service):
     with pytest.raises(ValueError, match='腕部画面'):
         service.select([300, 220, 90, 110])

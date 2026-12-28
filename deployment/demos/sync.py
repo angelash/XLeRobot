@@ -1,14 +1,15 @@
 """Robot state and camera frames sampled on one clock, with a report of the timing actually achieved; read-only.
 
 Reads the control service's status and newest camera snapshots. It sends no command and opens no device, so a
-camera that nobody is viewing reports as missing. Whether a take is fit for imitation learning is judged from
-its own timing; the limits used are proposals until reviewed. Frame age compares the control service's capture
+camera that nobody is viewing reports as missing. This probe assesses timing only.
+The limits used are proposals until reviewed. Frame age compares the control service's capture
 time with this machine's clock, so it is meaningful only when both run on the same computer.
 """
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -79,9 +80,11 @@ def quality(rows, fps, cameras=(0, 1, 2), limits=LIMITS):
     report = {'ticks': len(rows), 'requested_fps': fps, 'limits': limits, 'limits_status': 'proposed_not_reviewed',
               'robot_commands': 0, 'cameras': {}}
     if len(rows) < 2:
-        return report | {'usable_for_training': False, 'reasons': ['样本不足两帧']}
+        return report | {'timing_ok': False, 'usable_for_training': False, 'reasons': ['样本不足两帧']}
     period, duration = 1/fps, rows[-1]['t']-rows[0]['t']
     gaps = [b['t']-a['t'] for a, b in zip(rows, rows[1:])]
+    if any(not math.isfinite(dt) or dt <= 0 for dt in gaps):
+        return report | {'timing_ok': False, 'usable_for_training': False, 'reasons': ['样本时间必须严格递增']}
     reasons = []
     report.update(duration_s=round(duration, 3), achieved_fps=round((len(rows)-1)/duration, 2),
                   late_fraction=round(sum(g > 1.5*period for g in gaps)/len(gaps), 4),
@@ -113,7 +116,9 @@ def quality(rows, fps, cameras=(0, 1, 2), limits=LIMITS):
     report['camera_skew_ms_p95'] = round(_p95(skew), 1) if skew else None
     if skew and report['camera_skew_ms_p95'] > limits['max_camera_skew_ticks']*period*1000:
         reasons.append(f"各相机拍摄时刻相差偏大（95%分位{report['camera_skew_ms_p95']}毫秒）")
-    return report | {'usable_for_training': not reasons, 'reasons': reasons}
+    # frame_fps measures deliveries at this consumer, never the physical camera rate.
+    return report | {'timing_ok': not reasons, 'usable_for_training': False, 'reasons': reasons,
+                     'scope': 'timing_only', 'training_blocker': '需另核实动作、关节、图像与独立结果'}
 
 
 def http_sources(controller, timeout=2.0):

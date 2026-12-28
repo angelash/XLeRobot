@@ -23,3 +23,15 @@ body[data-workspace="teleop"] .exploration-banner span{font-size:10px;overflow:h
 body[data-workspace="teleop"] .exploration-banner small{display:none}
 body[data-workspace="teleop"] .exploration-banner button{padding:6px 10px;font-size:10px}
 @media(max-width:800px){body[data-workspace="teleop"] #workspace{padding:10px 10px 0}}
+.demo-images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.demo-images figure{margin:0;min-width:0}
+.demo-images img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:var(--paper);border-radius:10px}
+.demo-images figcaption,#demo-id{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+#demo-joints,#lab-results{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 Consolas,monospace}
+#lab-results{max-height:24rem;overflow:auto}
+#demo-lab{margin-top:20px}
+#lab-path{width:100%;height:auto;background:var(--paper)}
+#lab-geometry{flex-wrap:wrap;align-items:end}
+#demo-list{width:100%;min-width:0}
+body[data-workspace="demos"] .card{min-width:0;overflow-wrap:anywhere}
+@media(max-width:760px){.demo-images,body[data-workspace="demos"] .grid.two{grid-template-columns:1fr}}

@@ -127,7 +127,7 @@ CAPABILITIES=[
  dict(id='sandbox',title='独立运动学沙盒',group='simulation',state='integrated',route='simulation',guide='simulation',summary='直接拨虚拟控制、播放例程和重置预览，不占实机接管。',sources=['fabrication/assembly/debug_console/upstream_teleop.py']),
  dict(id='quality',title='画面质量检查',group='vision',state='integrated',route='vision',guide='vision',summary='新增图片/相机帧检查：分辨率、曝光、清晰度。',sources=['fabrication/assembly/debug_console/platform_app.py']),
  dict(id='yolo',title='YOLO检测、分割与跟随',group='vision',state='adaptation',route='vision',guide='vision',summary='仓库有可参考单臂脚本；自动驱动输出尚未接入本平台。',sources=['software/examples/3_so100_yolo_ee_follow.py','software/examples/3_so100_yolo_ee_control_seg.py']),
- dict(id='lerobot-data',title='相机同步演示数据',group='data',state='adaptation',route='learning',guide='record',summary='已有LeRobotDataset与VR录制，需要适配当前手柄/双轮。',sources=['software/src/record.py','software/examples/8_vr_teleop_with_dataset_recording.py']),
+ dict(id='lerobot-data',title='示范与验证',group='data',state='integrated',route='demos',guide='record',summary='采集三路图像、双臂目标与反馈，逐帧复核结果，工作端导出 LeRobot v3 或 MCAP。',sources=['deployment/demos/recording.py','deployment/demos/dataset.py']),
  dict(id='act',title='ACT模仿学习',group='learning',state='guide',route='learning',guide='act',summary='数据集、训练、评估流程与可保存实验配置。',sources=[DOC+'VLA_ACT.md']),
  dict(id='smolvla',title='SmolVLA / pi0.5',group='learning',state='guide',route='learning',guide='smolvla',summary='社区工作流、模型要求和台式机异步推理说明。',sources=[DOC+'VLA_smol.md',DOC+'VLA_pi05.md']),
  dict(id='vr',title='PICO VR遥控',group='control',state='integrated',route='vr',guide='vr',summary='WebXR页：左摇杆驾驶、右摇杆转头、握把离合式手臂跟随、扳机夹爪；共用网页遥控会话与保护。PICO真机与实机跟随待验收。',sources=['fabrication/assembly/debug_console/PICO_VR_ZH.md','fabrication/assembly/debug_console/web_teleop.py']),

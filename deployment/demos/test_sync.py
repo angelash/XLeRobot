@@ -41,7 +41,8 @@ class Rig:
 
 def test_a_steady_take_with_fast_cameras_is_usable_and_keeps_one_file_per_frame(tmp_path):
     rows, report = Rig().take(tmp_path)
-    assert report['usable_for_training'] and report['reasons'] == [] and report['robot_commands'] == 0
+    assert report['timing_ok'] and report['reasons'] == [] and report['robot_commands'] == 0
+    assert not report['usable_for_training']
     assert report['achieved_fps'] == pytest.approx(15, abs=.2) and report['late_fraction'] == 0
     assert all(report['cameras'][c]['new_frame_fraction'] == 1 and report['cameras'][c]['missing'] == 0 for c in '012')
     assert len(list((tmp_path/'cam1').glob('*.jpg'))) == len(rows) and len(rows) in (30, 31)
@@ -114,7 +115,7 @@ def test_command_line_writes_the_report_beside_the_take(tmp_path, monkeypatch, c
     assert sync.main(['probe', '--root', str(tmp_path), '--seconds', '1', '--cameras', '0', '1']) == 0
     printed = json.loads(capsys.readouterr().out)
     folder = next(tmp_path.glob('take-*'))
-    assert printed['usable_for_training'] and set(printed['cameras']) == {'0', '1'}
+    assert printed['timing_ok'] and not printed['usable_for_training'] and set(printed['cameras']) == {'0', '1'}
     assert json.loads((folder/'quality.json').read_text(encoding='utf-8')) == printed
 
 

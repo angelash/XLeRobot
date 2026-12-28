@@ -9,9 +9,11 @@ cameras plus an event log into its own run folder.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import cv2
@@ -189,7 +191,12 @@ class RunRecorder:
     def __init__(self, root, service, operation):
         self.service = service
         self.dir = Path(root)/(time.strftime('%Y%m%d-%H%M%S') + '-' + operation)
-        self.dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.dir.mkdir(parents=True)
+        except FileExistsError:
+            self.dir=self.dir.with_name(self.dir.name+'-'+uuid.uuid4().hex[:12])
+            self.dir.mkdir()
+        self.write_error = None
         self.count = 0
         self.keyframes = []
 
@@ -197,8 +204,8 @@ class RunRecorder:
         try:
             with open(self.dir/'events.jsonl', 'a', encoding='utf-8') as f:
                 f.write(json.dumps(item, ensure_ascii=False, default=str) + '\n')
-        except OSError:
-            pass
+        except OSError as exc:
+            self.write_error = str(exc)[:160]
 
     def keyframe(self, tag, phase=''):
         self.count += 1
@@ -217,10 +224,12 @@ class RunRecorder:
 
     def finish(self, result, status):
         try:
-            (self.dir/'result.json').write_text(json.dumps({'result': result, 'keyframes': self.keyframes, **status},
-                                                           ensure_ascii=False, default=str, indent=1), encoding='utf-8')
-        except OSError:
-            pass
+            temporary=self.dir/'result.tmp'
+            temporary.write_text(json.dumps({**status, 'result':result,'keyframes':self.keyframes,
+                'recording_error':self.write_error},ensure_ascii=False, default=str, indent=1),encoding='utf-8')
+            temporary.replace(self.dir/'result.json')
+        except OSError as exc:
+            self.write_error = str(exc)[:160]
 
 
 class GraspService:
@@ -245,6 +254,8 @@ class GraspService:
         self.track_stop = threading.Event()
         self.op = None
         self.op_thread = None
+        self.launch_lock = threading.Lock()
+        self.calibration_provider = None
         self.op_stop = threading.Event()
         self.brain = None
         self.recorder = None
@@ -429,6 +440,10 @@ class GraspService:
 
     # ---- operations ------------------------------------------------------------
     def _launch(self, name, confirmed, work):
+        with self.launch_lock:
+            return self._start_locked(name, confirmed, work)
+
+    def _start_locked(self, name, confirmed, work):
         if confirmed is not True:
             raise ValueError('请确认手臂运动范围内无人、桌面工作区已清理，且可随时点立即停止')
         if self.op_thread and self.op_thread.is_alive():
@@ -437,8 +452,12 @@ class GraspService:
             raise ValueError('需要腕部相机实时画面：先开启相机')
         self.op_stop.clear()
         self.recorder = RunRecorder(self.root/'runs', self, name)
+        self.run_meta = None
         self.brain = GraspController(self.executor, self, self.recorder, dict(self.config), self.op_stop, self.clock)
         self.op = name
+        code = hashlib.sha256()
+        for module in ('arm','controller','tracker','vision','service'):
+            code.update(Path(__file__).with_name(module+'.py').read_bytes())
 
         def runner():
             begun = self.clock()
@@ -450,9 +469,16 @@ class GraspService:
                 result = {**(result or {}), **self._learn(name, result or {}, self.clock() - begun)}
             except Exception as exc:  # noqa: BLE001 - learning never hides the motion result
                 result = {**(result or {}), 'learn_error': f'{type(exc).__name__}: {exc}'}
-            self.last_result = {'operation': name, **(result or {}), 'dir': self.recorder.dir.name}
-            self.recorder.finish(result, self.brain.status())
-            self.op = None
+            try:
+                recipe={k:v for k,v in self.brain.cfg.items() if k in DEFAULTS and k!='reverse_authorization'}
+                code.update(json.dumps(recipe,sort_keys=True,default=str).encode())
+                result['recipe_sha256']=code.hexdigest()
+                self.last_result = {'operation': name, **result, 'dir': self.recorder.dir.name}
+                self.recorder.finish(result, self.brain.status())
+                if self.recorder.write_error:
+                    self.last_result['recording_error']=self.recorder.write_error
+            finally:
+                self.op = None
         self.op_thread = threading.Thread(target=runner, daemon=True, name='grasp-operation')
         self.op_thread.start()
         return self.status()
@@ -465,7 +491,9 @@ class GraspService:
         obj, sel = meta['object'], meta.get('selection') or {}
         ok = bool(result.get('ok'))
         out = {'object': obj, 'select_source': sel.get('source'), 'llm_calls': meta.get('llm_calls', 0),
-               'local_agreement': meta.get('agreement')}
+               'local_agreement': meta.get('agreement'), 'verdict_source':'controller',
+               'independent_result':'unknown', 'parameter_comparison':meta.get('parameter_comparison',{}),
+               'intrinsics_id':meta.get('intrinsics_id')}
         self.knowledge.record(obj, ok, sel.get('source', 'operator'), run=self.recorder.dir.name, agreement=meta.get('agreement'),
                               seconds=round(seconds, 1), steps=result.get('steps'), llm_calls=meta.get('llm_calls', 0),
                               note=result.get('error', ''))
@@ -491,10 +519,30 @@ class GraspService:
             return result
         return self._launch('reposition', confirmed, work)
 
+    def wrist_calibrations(self):
+        if not self.calibration_provider:
+            return []
+        candidates=[]
+        for item in self.calibration_provider():
+            data=item.get('data') or {}
+            if (item.get('status')!='adopted' or item.get('kind')!='intrinsics'
+                    or item.get('camera') not in ('2','cam2','left_wrist')
+                    or item.get('meets_threshold') is not True):
+                continue
+            try:
+                focal=float(data['K'][1][1])
+                width,height=data['image_size']
+                if not np.isfinite(focal) or focal<=0 or data['views']<15 or min(width,height)<=0:
+                    continue
+            except (KeyError,IndexError,TypeError,ValueError):
+                continue
+            candidates.append({'id':item['id'],'image_size':[width,height],'focal_px':focal})
+        return candidates
+
     def run(self, confirmed, options=None):
         options = options or {}
         allowed = {'object', 'auto_select', 'place_lateral_cm', 'place_forward_cm', 'end_pose', 'stop_after',
-                   'reverse_authorization', 'max_attempts'}
+                   'reverse_authorization', 'max_attempts', 'intrinsics_id'}
         if not isinstance(options, dict) or set(options) - allowed:
             raise ValueError('抓取选项含不支持的参数')
         if 'max_attempts' in options and (type(options['max_attempts']) is not int or not 1 <= options['max_attempts'] <= 3):
@@ -518,6 +566,14 @@ class GraspService:
         if not ready:
             raise ValueError('先在腕部画面中框选目标，并确认跟踪正常')
         overrides = {k: options[k] for k in ('max_attempts',) if k in options}
+        if options.get('intrinsics_id'):
+            selected=next((item for item in self.wrist_calibrations() if item['id']==options['intrinsics_id']),None)
+            frame=self.feeds[2].latest()
+            image=self._decode(frame[0]) if frame else None
+            if not selected or image is None or list(image.shape[1::-1])!=selected['image_size']:
+                raise ValueError('已采用的腕部内参或当前分辨率不匹配')
+            overrides['focal_px']=selected['focal_px']
+            meta['intrinsics_id']=selected['id']
         for key in ('place_lateral_cm', 'place_forward_cm'):
             if key in options:
                 low, high = EDITABLE[key]
@@ -537,10 +593,13 @@ class GraspService:
                 raise ValueError('后退授权需写明用户原话')
             overrides['reverse_authorization'] = str(options['reverse_authorization']).strip()
         learned = self.knowledge.params(obj)
+        meta['parameter_comparison'] = {
+            key:{'candidate':value,'actual':overrides.get(key,self.config.get(key,DEFAULTS.get(key)))}
+            for key,value in learned.items() if key in DEFAULTS}
         def work(brain):
+            self.run_meta = meta
             brain.cfg.update(overrides)
             return brain.run_pick_place()
-        self.run_meta = meta
         status = self._launch('pick-place', confirmed, work)
         return {**status, 'object': obj, 'select_source': sel.get('source'), 'learned_params': learned}
 
@@ -586,12 +645,39 @@ class GraspService:
                 data = json.loads((d/'result.json').read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 pass
-            out.append({'id': d.name, 'result': data.get('result'), 'keyframes': data.get('keyframes', [])})
+            reviews=sorted((d/'reviews').glob('*.json'))
+            review=None
+            if reviews:
+                try:
+                    review=json.loads(reviews[-1].read_text('utf8'))
+                except (OSError,ValueError):
+                    review={'outcome':'unknown','note':'复核文件不可读'}
+            out.append({'id': d.name, 'result': data.get('result'), 'keyframes': data.get('keyframes', []),
+                        'review':review,'recording_error':data.get('recording_error')})
         return out
+
+    def review_run(self,run_id,payload):
+        from deployment.demos.recording import save_json
+        path=self.run_file(run_id,'result.json')
+        data=json.loads(path.read_text('utf8'))
+        result=data.get('result') or {}
+        if '-pick-place' not in run_id or result.get('rehearsal') or not result:
+            raise ValueError('只复核已结束的实际抓放')
+        note=payload.get('note')
+        if (payload.get('outcome') not in ('success','failure','unknown') or
+                payload.get('source') not in ('side_view','operator') or
+                not isinstance(note,str) or not 1<=len(note.strip())<=500):
+            raise ValueError('请提供复核结论、观察来源和证据')
+        record={'outcome':payload['outcome'],'note':note.strip(),'source':payload['source'],
+                'program_pass':bool(result.get('ok')), 'at_ns':time.time_ns()}
+        directory=path.parent/'reviews'
+        directory.mkdir(exist_ok=True)
+        save_json(directory/f'{record["at_ns"]}-{uuid.uuid4().hex}.json',record)
+        return record
 
     def run_file(self, run_id, name):
         import re
-        if not re.fullmatch(r'\d{8}-\d{6}-[a-z-]{1,20}', run_id) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}\.(jpg|json|jsonl)', name):
+        if not re.fullmatch(r'\d{8}-\d{6}-[a-z-]{1,20}(?:-[a-f0-9]{12})?', run_id) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}\.(jpg|json|jsonl)', name):
             raise ValueError('文件引用无效')
         path = self.root/'runs'/run_id/name
         if not path.is_file():

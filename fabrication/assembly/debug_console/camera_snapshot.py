@@ -13,9 +13,12 @@ class Frame:
 
 
 class CameraSnapshots:
-    def __init__(self):
+    def __init__(self, clock=None):
+        self.clock = clock or time.monotonic
         self.lock = threading.Lock()
         self.frames = {}
+        self.published = {}
+        self.epochs = {}
         self.owners = set()
 
     def claim(self, camera):
@@ -23,6 +26,7 @@ class CameraSnapshots:
             if camera in self.owners:
                 return False
             self.owners.add(camera)
+            self.epochs[camera] = self.epochs.get(camera, 0) + 1
             self.frames.pop(camera, None)
             return True
 
@@ -38,14 +42,19 @@ class CameraSnapshots:
             # catching up timestamps. Receipt time must not renew that image.
             if previous is not None and previous.jpeg == jpeg:
                 return False
-            self.frames[camera] = Frame(jpeg, time.time(), sequence, time.monotonic())
+            self.frames[camera] = Frame(jpeg, time.time(), sequence, self.clock())
+            self.published[camera] = self.published.get(camera, 0) + 1
             return True
+
+    def counters(self):
+        with self.lock:
+            return dict(self.published), dict(self.epochs)
 
     def latest(self, camera, max_age=2.):
         with self.lock:
             frame = self.frames.get(camera)
             if camera not in self.owners or frame is None:
                 raise ValueError('相机尚无共享画面；请先打开该路实时画面')
-            if time.monotonic() - frame.monotonic_at > max_age:
+            if self.clock() - frame.monotonic_at > max_age:
                 raise ValueError('共享画面已过期，等待相机恢复后再观察')
             return frame

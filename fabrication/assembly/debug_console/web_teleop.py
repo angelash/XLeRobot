@@ -296,6 +296,7 @@ class WebTeleop:
                 raise ValueError('速度比例必须在0.2–1之间')
             self.seq = seq; self.actions = frozenset(actions); self.arm = arm; self.scale = scale
             self.last_input = received
+            r.demo_event('input',source='keys',seq=seq,actions=sorted(self.actions),arm=arm,scale=scale)
             # Release packets stop immediately, without waiting for the worker.
             if not self.actions:
                 r._hold()
@@ -354,6 +355,7 @@ class WebTeleop:
                                     'orient': bool(a.get('orient', True))} for k, a in arms.items()},
                        'grip': {k: float(v) for k, v in grip.items()}, 'ratio': float(ratio),
                        'jog': dict(jog) if jog is not None else None, 'home': home}
+            r.demo_event('input',source='vr',seq=seq,scale=scale,intent=self.vr)
             # A released drive stick stops the wheels now, not on the next tick.
             if not any(self.vr['base']) and r.wheels_commanded:
                 r._drive_base(0, 0)

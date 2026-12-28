@@ -295,6 +295,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        await demo_integration.close(app)
         await app.state.fieldmap_autonomy.close()
         await app.state.local_scan.close()
         await app.state.camera_views.close()
@@ -312,6 +313,8 @@ from .camera_views import CameraViews
 app.state.camera_views=CameraViews(lambda: service.client, UPSTREAM)
 
 # Register before the generic /api/{path:path} controller allowlist.
+from deployment.demos import integration as demo_integration
+demo_integration.install(app, DATA/'demos', UPSTREAM, service)
 from presentation.api import install as install_presence
 install_presence(app, data_dir=DATA/'presence', onboard_url='http://127.0.0.1:8781',
                  controller_url=UPSTREAM, allowed_origins=lambda: ALLOWED_ORIGINS)
@@ -327,6 +330,7 @@ install_perception(app, data_dir=DATA/'perception', allowed_origins=lambda: ALLO
 from deployment.grasp.integration import install as install_grasp
 install_grasp(app, data_dir=DATA/'grasp', allowed_origins=lambda: ALLOWED_ORIGINS, controller=UPSTREAM,
               fabric_provider=lambda: getattr(app.state, 'autonomy', {}).get('fabric'))
+app.state.grasp.calibration_provider=lambda: app.state.autonomy['ledger'].calibrations(summary=False)
 from deployment.phone_vision.integration import install as install_phone_vision
 install_phone_vision(app, repo=REPO, data_dir=DATA/'phone-vision', allowed_origins=lambda: ALLOWED_ORIGINS)
 from deployment.storage.integration import install as install_storage
@@ -433,7 +437,12 @@ def media(id:str):
 def library():return {k:service.list_items(k) for k in ['recordings','poses','experiments']}
 
 @app.post('/api/platform/recordings/start')
-async def record_start(payload:RecordRequest):return await service.start_record(payload)
+async def record_start(payload:RecordRequest):
+    async with app.state.recorder_lock:
+        task=app.state.demo_task
+        if task and not task.done():
+            raise HTTPException(409,'请先结束同步示范录制')
+        return await service.start_record(payload)
 
 @app.post('/api/platform/recordings/stop')
 async def record_stop():return await service.stop_record()
@@ -533,7 +542,7 @@ async def camera_live(camera:int):
     return Response(content,media_type='image/jpeg',headers=headers)
 
 # A fixed route allowlist prevents the gateway becoming a generic HTTP proxy.
-PROXY_GET={'original/status','status','events','log/download'}
+PROXY_GET={'original/status','status','events','log/download','owner-health'}
 PROXY_GET.add('web/status')
 PROXY_GET.add('web/vr-readiness')
 PROXY_POST={'original/start','original/pause','controller/start','controller/stop','controller/resume','controller/heartbeat','controller/select','controller/settings','control-settings','torque','calibration/read','hardware/prepare','limit-test/start','limit-test/stop','limit-test/upright','manual-pose'}

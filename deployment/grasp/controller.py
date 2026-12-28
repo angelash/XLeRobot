@@ -355,9 +355,13 @@ class GraspController:
             self.result = {'ok': False, 'error': reason}
         except Exception as exc:  # noqa: BLE001
             reason = str(exc)
+            failed_at = self.phase
             self._phase('failed', reason)
-            self._safe_raise()
-            self.result = {'ok': False, 'error': reason, 'attempts': self.attempt}
+            if failed_at not in ('close','squeeze','lift','hold','place','release') and not self.grasp_pose:
+                self._safe_raise()
+            else:
+                self._event('support_required',failed_at=failed_at)
+            self.result = {'ok': False, 'error': reason, 'attempts': self.attempt,'failed_at':failed_at}
         finally:
             self.ex.end(reason[:100])
             if self.phases and self.phases[-1]['end'] is None:
@@ -509,7 +513,10 @@ class GraspController:
         else:
             raise GraspFailure('闭合次数达到上限，仍未确认夹持压力，保持当前位置')
         self._phase('squeeze', '加压夹紧')
-        self._move({'left:6': self.q['grip'] - c['squeeze_lead']}, torque=c['squeeze_torque'], speed=3, label='加压')
+        target = self.q['grip'] - c['squeeze_lead']
+        if target < c['grip_empty']:
+            raise GraspFailure('加压将超出夹爪实验行程，保留当前承托')
+        self._move({'left:6': target}, torque=c['squeeze_torque'], speed=3, label='加压')
         self.grasp_pose = dict(self.q)
         self._key('squeezed')
 

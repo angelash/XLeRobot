@@ -53,6 +53,7 @@ class ControlRuntime:
         self.owner_thread = None
         self.last_complete_scan = None
         self.scan_sequence = 0
+        self.demo = None
         self.session = session or TorqueSession()
         self.events = deque(maxlen=300)
         self.event_id = 0
@@ -181,15 +182,20 @@ class ControlRuntime:
 
     def _monitor(self):
         while not self.stop_event.is_set():
+            cycle=time.monotonic()
             try:
                 with self.io:
                     self.check_watchdog()
+                    scan_start=time.monotonic()
                     if self.scan() is not False:
+                        if self.demo:
+                            self.demo.sample(self,scan_start)
                         if self.profile is None:
                             self.capture_profile()
                         if self.pending:
                             self._check_feedback()
             except Exception as exc:
+                self.interrupt_demo('硬件采样失败')
                 with self.io:
                     calibration=getattr(self,'manual_calibration',None)
                     if calibration and calibration.active:calibration.fail('标定采样中断：'+str(exc))
@@ -200,7 +206,20 @@ class ControlRuntime:
                     self.report={'ports':[],'updated_at':now(),'error':str(exc)}
                     self.session.close()
                     if old_error!=str(exc): self.log('error',str(exc))
-            self.stop_event.wait(.05 if getattr(getattr(self,'manual_calibration',None),'active',False) else .35)
+            take=self.demo.take if self.demo else None
+            delay=.05 if getattr(getattr(self,'manual_calibration',None),'active',False) else .35
+            if take and not take.done.is_set() and self.controller['controller']=='online':
+                delay=max(.01,1/take.fps-(time.monotonic()-cycle))
+            self.stop_event.wait(delay)
+
+    def demo_event(self,kind,**data):
+        if self.demo:
+            self.demo.event(kind,**data)
+
+    def interrupt_demo(self,reason):
+        take=self.demo.take if self.demo else None
+        if take and take.identity is not None:
+            take.end(reason)
 
     def check_watchdog(self):
         if self.controller['controller']!='online' or self.controller['paused']:return
@@ -293,6 +312,7 @@ class ControlRuntime:
     def _pause(self, reason):
         """Fault stops motion but never cancels the user's takeover session."""
         if self.controller['paused']:return
+        self.interrupt_demo(reason)
         try:self._hold()
         except Exception as exc:
             reason+='；保持指令未确认：'+str(exc)
@@ -325,6 +345,8 @@ class ControlRuntime:
             return self.controller.copy()
 
     def _stop(self, reason):
+        self.interrupt_demo(None if reason.startswith(('已结束网页控制','已停止网页控制','View结束接管','已停止手柄接管'))
+                            else '手动控制已中断')
         hold_error=None
         try: self._hold()
         except Exception as exc:

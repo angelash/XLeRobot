@@ -191,6 +191,38 @@ def test_slow_poll_yields_to_expired_lease_before_publishing_partial_state(vr, m
     assert not vr.stop_timing['physical_stop_verified']
 
 
+def test_real_vr_entry_pairs_readback_and_write_receipts_on_fake_bus(vr,tmp_path):
+    from deployment.demos.recording import Recorder
+    from deployment.demos.dataset import read_episode, rows_from
+    from fabrication.assembly.debug_console.camera_snapshot import CameraSnapshots
+    from PIL import Image
+    import io
+    r=vr.runtime
+    snapshots=CameraSnapshots(clock=vr.clock)
+    for camera in range(3):
+        snapshots.claim(camera)
+    r.demo=Recorder(tmp_path/'demo',snapshots,clock=vr.clock)
+    token=start(vr)
+    identifier=r.demo.start('单臂演示',fps=10)['id']
+    feed=Feed(vr,token)
+    for n in range(6):
+        feed(arms={'left':hand(1,roll=n*2)})
+        for camera in range(3):
+            jpg=io.BytesIO()
+            Image.new('RGB',(20,20),(40*n,camera*60,90)).save(jpg,format='JPEG')
+            snapshots.publish(camera,jpg.getvalue(),n)
+        r.scan()
+        r.demo.sample(r,vr.clock()-.01)
+    r.demo.stop(identifier)
+    folder=tmp_path/'demo'/identifier
+    info=read_episode(folder)
+    assert info['quality']['paired'],info
+    assert info['events']['goal_written']>0 and info['events']['input']>0
+    assert rows_from(folder)[-1]['action'][4]==goal(r,5)
+    assert token not in (folder/'events.jsonl').read_text('utf8')
+    assert vr.active
+
+
 def test_clutch_changes_are_not_applied_to_live_anchors(vr):
     feed = Feed(vr, start(vr))
     feed(arms={'left': hand(1)})
