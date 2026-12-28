@@ -13,4 +13,8 @@ dependencies = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["lerobot_teleoperator_xlerobot_vr"]
+bypass-selection = true
+
+# Git on Windows may materialize the package symlink as plain text.
+[tool.hatch.build.targets.wheel.force-include]
+"../../src/teleporators/xlerobot_vr" = "lerobot_teleoperator_xlerobot_vr"

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 from dataclasses import dataclass, field
 
 from lerobot.cameras.configs import CameraConfig, Cv2Rotation, ColorMode
@@ -56,9 +57,15 @@ class XLerobot2WheelsConfig(RobotConfig):
     disable_torque_on_disconnect: bool = True
 
     # `max_relative_target` limits the magnitude of the relative positional target vector for safety purposes.
-    # Set this to a positive scalar to have the same value for all motors, or a list that is the same length as
-    # the number of motors in your follower arms.
-    max_relative_target: int | None = None
+    # Set this to a positive scalar to have the same value for all arm and head motors, or a dictionary that maps
+    # motor names (e.g. "left_arm_shoulder_pan") to the max_relative_target value for that motor.
+    max_relative_target: float | dict[str, float] | None = None
+
+    # Extra attempts when a `sync_read` of the motors fails. Feetech buses occasionally drop or corrupt a
+    # status packet ("There is no status packet!"), especially when several joints move at once, which
+    # would otherwise stop teleoperation or recording. Retries only happen after a failed read, so normal
+    # reads cost the same. LeRobot's LeKiwi and SO follower use the same setting.
+    num_read_retries: int = 2
 
     cameras: dict[str, CameraConfig] = field(default_factory=xlerobot_2wheels_cameras_config)
 
@@ -84,6 +91,16 @@ class XLerobot2WheelsConfig(RobotConfig):
         }
     )
 
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.num_read_retries) is not int or self.num_read_retries < 0:
+            raise ValueError("num_read_retries must be a non-negative integer")
+        cap = self.max_relative_target
+        if cap is None:
+            return
+        values = cap.values() if isinstance(cap, dict) else [cap]
+        if not values or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values):
+            raise ValueError("max_relative_target requires positive finite caps")
 
 
 @dataclass

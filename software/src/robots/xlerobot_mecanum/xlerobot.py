@@ -469,10 +469,10 @@ class XLerobot(Robot):
 
         # Read actuators position for arm and vel for base
         start = time.perf_counter()
-        left_arm_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors)
-        right_arm_pos = self.bus2.sync_read("Present_Position", self.right_arm_motors)
-        head_pos = self.bus1.sync_read("Present_Position", self.head_motors)
-        base_wheel_vel = self.bus2.sync_read("Present_Velocity", list(self.base_motors))
+        left_arm_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors, num_retry=self.config.num_read_retries)
+        right_arm_pos = self.bus2.sync_read("Present_Position", self.right_arm_motors, num_retry=self.config.num_read_retries)
+        head_pos = self.bus1.sync_read("Present_Position", self.head_motors, num_retry=self.config.num_read_retries)
+        base_wheel_vel = self.bus2.sync_read("Present_Velocity", list(self.base_motors), num_retry=self.config.num_read_retries)
         base_vel = self._wheel_raw_to_body(base_wheel_vel)
         
         left_arm_state = {f"{k}.pos": v for k, v in left_arm_pos.items()}
@@ -498,6 +498,21 @@ class XLerobot(Robot):
             logger.debug(f"{self} read {cam_key}: {dt_ms:.1f}ms")
         
         return obs_dict
+
+    def _max_relative_target_for(self, motors: list[str]) -> float | dict[str, float]:
+        """Return `max_relative_target` for these motors, in the form `ensure_safe_goal_position` accepts.
+
+        A number is passed on as a float, because the helper rejects an int. A dict is cut down to the
+        given motors. A motor without a value raises an error rather than moving without a cap.
+        """
+        cap = self.config.max_relative_target
+        if not isinstance(cap, dict):
+            return float(cap)
+        cap = {name.removesuffix(".pos"): float(value) for name, value in cap.items()}
+        missing = [motor for motor in motors if motor not in cap]
+        if missing:
+            raise ValueError(f"max_relative_target has no value for {missing}")
+        return {motor: cap[motor] for motor in motors}
 
     def send_action(self, action: dict[str, Any]) -> dict[str, Any]:
         """Command lekiwi to move to a target joint configuration.
@@ -528,23 +543,26 @@ class XLerobot(Robot):
         
         if self.config.max_relative_target is not None:
             # Read present positions for left arm, right arm, and head
-            present_pos_left = self.bus1.sync_read("Present_Position", self.left_arm_motors)
-            present_pos_right = self.bus2.sync_read("Present_Position", self.right_arm_motors)
-            present_pos_head = self.bus1.sync_read("Present_Position", self.head_motors)
+            present_pos_left = self.bus1.sync_read("Present_Position", self.left_arm_motors, num_retry=self.config.num_read_retries)
+            present_pos_right = self.bus2.sync_read("Present_Position", self.right_arm_motors, num_retry=self.config.num_read_retries)
+            present_pos_head = self.bus1.sync_read("Present_Position", self.head_motors, num_retry=self.config.num_read_retries)
 
-            # Combine all present positions
+            # Combine all present positions (keyed by motor name, without the ".pos" suffix)
             present_pos = {**present_pos_left, **present_pos_right, **present_pos_head}
 
             # Ensure safe goal position for each arm and head
             goal_present_pos = {
-                key: (g_pos, present_pos[key]) for key, g_pos in chain(left_arm_pos.items(), right_arm_pos.items(), head_pos.items())
+                key.removesuffix(".pos"): (g_pos, present_pos[key.removesuffix(".pos")])
+                for key, g_pos in chain(left_arm_pos.items(), right_arm_pos.items(), head_pos.items())
             }
-            safe_goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
+            safe_goal_pos = ensure_safe_goal_position(
+                goal_present_pos, self._max_relative_target_for(list(goal_present_pos))
+            )
 
             # Update the action with the safe goal positions
-            left_arm_pos = {k: v for k, v in safe_goal_pos.items() if k in left_arm_pos}
-            right_arm_pos = {k: v for k, v in safe_goal_pos.items() if k in right_arm_pos}
-            head_pos = {k: v for k, v in safe_goal_pos.items() if k in head_pos}
+            left_arm_pos = {k: safe_goal_pos[k.removesuffix(".pos")] for k in left_arm_pos}
+            right_arm_pos = {k: safe_goal_pos[k.removesuffix(".pos")] for k in right_arm_pos}
+            head_pos = {k: safe_goal_pos[k.removesuffix(".pos")] for k in head_pos}
         
         left_arm_pos_raw = {k.replace(".pos", ""): v for k, v in left_arm_pos.items()}
         right_arm_pos_raw = {k.replace(".pos", ""): v for k, v in right_arm_pos.items()}

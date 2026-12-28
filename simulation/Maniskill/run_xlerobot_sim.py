@@ -24,23 +24,23 @@ def main():
     # Environment configuration
     env_kwargs = dict(
         obs_mode="state",
-        control_mode="pd_joint_delta_pos",
+        control_mode="pd_joint_delta_pos_dual_arm",
         render_mode="human",
-        robot_uids="xlerobot_single",
+        robot_uids="xlerobot",
         num_envs=1,
         sim_backend="auto",
     )
     
     # Create environment
     try:
-        env: BaseEnv = gym.make("PushCube-v1", **env_kwargs)
+        env: BaseEnv = gym.make("ReplicaCAD_SceneManipulation-v1", **env_kwargs)
         print("Environment created successfully!")
         
         # Print environment info
         print(f"Observation space: {env.observation_space}")
         print(f"Action space: {env.action_space}")
         if env.unwrapped.agent is not None:
-            print(f"Control mode: {env.unwrapped.e}")
+            print(f"Control mode: {env.unwrapped.agent.control_mode}")
         print(f"Reward mode: {env.unwrapped.reward_mode}")
         
         # Reset environment
