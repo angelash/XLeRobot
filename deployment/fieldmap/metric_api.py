@@ -61,6 +61,15 @@ def install(app, *, data_dir, allowed_origins=None):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
+    @router.post('/replay')
+    async def offline_replay(request: Request):
+        from .replay import evaluate
+        data = await payload(request, 1048576)
+        try:
+            return await run_in_threadpool(evaluate, data)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, ArithmeticError, RuntimeError) as exc:
+            raise HTTPException(422, f'回放输入无效：{str(exc)[:160]}') from exc
+
     @router.get('/status')
     async def status():
         return {'stage': 'known_pose_replay', 'localization_backend': 'not_connected',

@@ -63,6 +63,23 @@ def level(cloud,pose):
     return cloud@forward,cloud@np.cross(up,forward),cloud@up+pose['height_m']
 
 
+def depth_edges(depth, valid):
+    """Mark a two-pixel band around sharp foreground/background transitions."""
+    import numpy as np
+    edge=np.zeros_like(valid)
+    for axis in (0,1):
+        a,b=[slice(None)]*2,[slice(None)]*2
+        a[axis],b[axis]=slice(None,-1),slice(1,None)
+        a,b=tuple(a),tuple(b)
+        jump=np.abs(depth[a]-depth[b])>np.maximum(.08,.1*np.minimum(depth[a],depth[b]))
+        marked=(valid[a]&valid[b]&jump) | (valid[a]^valid[b])
+        edge[a]|=marked
+        edge[b]|=marked
+    expanded=np.pad(edge,1)
+    return np.logical_or.reduce([expanded[y:y+edge.shape[0],x:x+edge.shape[1]]
+                                for y in range(3) for x in range(3)])
+
+
 def clearance(raw,meta,*,half_width_m,camera_left_m=0.,max_height_m=1.3,min_height_m=.03,height_rel=.02,
               cell_m=.1,max_range_m=3.,min_points=6,up_hint=UP_HINT):
     """Free distance ahead inside the body corridor, limited by the nearest obstacle and by how far floor is seen.
@@ -87,14 +104,23 @@ def clearance(raw,meta,*,half_width_m,camera_left_m=0.,max_height_m=1.3,min_heig
     x,y,z=x[inside],y[inside],z[inside]
     tolerance=np.maximum(min_height_m,height_rel*x)
     kind=np.where(np.abs(z)<tolerance,0,np.where(z>0,1,2))          # floor, raised, drop
+    # Edge interpolation cannot prove free floor. Keep all obstacle returns and flag
+    # edge-dominated cells for review instead of removing a possible narrow chair leg.
+    edge=depth_edges(points[...,2],valid)[valid][inside]
+    out['depth_edge_points']=int(edge.sum())
+    supported=~edge|(kind!=0)
     cells=int(np.ceil(max_range_m/cell_m))
     counts=np.zeros((3,cells,3),int)
-    np.add.at(counts,(kind,(x/cell_m).astype(int),np.clip(((y+half_width_m)/(2*half_width_m)*3).astype(int),0,2)),1)
+    bins=(x/cell_m).astype(int)
+    stripes=np.clip(((y+half_width_m)/(2*half_width_m)*3).astype(int),0,2)
+    np.add.at(counts,(kind[supported],bins[supported],stripes[supported]),1)
     seen=(counts[0]>=min_points).all(axis=1)
     raised,drop=((counts[k]>=min_points).any(axis=1) for k in (1,2))
     blocked=np.flatnonzero(raised|drop)
     if len(blocked):
         out.update(nearest_obstacle_m=float(blocked[0]*cell_m),obstacle_kind='raised' if raised[blocked[0]] else 'drop')
+        nearest=(bins==blocked[0]) & (kind!=0)
+        out['nearest_edge_fraction']=float(np.mean(edge[nearest]))
     if seen.any():
         first=int(np.argmax(seen));end=first
         while end<cells and seen[end]:end+=1
@@ -175,7 +201,11 @@ def corridor(folder,**options):
     if not results:raise ValueError('No frames')
     if not all(r['floor_found'] and r['free_to_m'] is not None for r in results):
         return next(r for r in results if not r['floor_found'] or r['free_to_m'] is None)|{'frames':len(results)}
-    return min(results,key=lambda r:r['free_to_m'])|{'frames':len(results)}
+    nearest=min(results,key=lambda r:r['free_to_m'])
+    blind=max(r['blind_to_m'] for r in results)
+    end=min(r['free_to_m'] for r in results)
+    return nearest|{'frames':len(results),'blind_to_m':blind,'free_to_m':end if end>blind else None,
+                    'floor_seen_to_m':min(r['floor_seen_to_m'] for r in results)}
 
 
 def main(argv=None):
