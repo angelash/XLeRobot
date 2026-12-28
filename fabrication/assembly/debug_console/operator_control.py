@@ -17,6 +17,7 @@ class OperatorEvents:
         self.condition = threading.Condition()
         self.epoch = uuid.uuid4().hex
         self.revision = 0
+        self.control_revision = 0
         self.value = None
         self.changed_at = None
 
@@ -24,6 +25,8 @@ class OperatorEvents:
         with self.condition:
             if value == self.value:
                 return
+            if self.value is None or any(value.get(k) != self.value.get(k) for k in ('active','mode','paused')):
+                self.control_revision += 1
             self.value = deepcopy(value)
             self.revision += 1
             self.changed_at = datetime.now(timezone.utc).isoformat()
@@ -32,7 +35,7 @@ class OperatorEvents:
     def read(self):
         with self.condition:
             return {**deepcopy(self.value or {}), 'version': 1, 'epoch': self.epoch,
-                    'seq': self.revision, 'changed_at': self.changed_at}
+                    'seq': self.revision, 'control_revision': self.control_revision, 'changed_at': self.changed_at}
 
     def wait(self, revision, timeout=2):
         with self.condition:

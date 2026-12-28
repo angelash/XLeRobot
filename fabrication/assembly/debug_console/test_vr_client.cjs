@@ -68,9 +68,9 @@ async function page({delayStart = false, preview = false, feedback = null,releas
   const viewer = {transform, views: []};
   return {api, session, calls, document, window, drawn, viewer,navigations,
     setVersion(version){serverVersion=version;},
-    async frame(time, visible = true) {
+    async frame(time, visible = true, missing = null) {
       session.frame(time, {getViewerPose: () => visible ? viewer : null,
-        getPose: () => ({transform})});
+        getPose: space => space.handedness===missing ? null : ({transform})});
       await settle();
     },
     button(side, index, pressed) { Object.assign(inputs.find(source=>source.handedness===side).gamepad.buttons[index],
@@ -406,6 +406,32 @@ const tests = {
     p.stick('left', 0, 0); await p.frame(3900);
     p.button('right', 4, true); await p.frame(4000); p.button('right', 4, false); await p.frame(4100);
     assert.equal(p.api.state().jogJoint, 3);
+  },
+  async 'right jog uses the right stick and release does not redirect a held stick to the head'() {
+    const p = await page(); await arm(p);
+    p.button('left',4,false); p.button('right',4,false); await p.frame(1700);
+    p.button('left',4,true); await p.frame(1800);
+    p.button('left',4,false); await p.frame(1900);
+    p.button('right',1,true); p.stick('right',0,-1); await p.frame(2000);
+    assert.equal(p.api.payload().jog.side,'right');
+    assert.deepEqual(Array.from(p.api.payload().head),[0,0]);
+    p.button('right',1,false); await p.frame(2100);
+    assert.equal(p.api.payload().jog,null);
+    assert.deepEqual(Array.from(p.api.payload().head),[0,0]);
+    p.button('right',1,true); p.button('left',1,true); await p.frame(2200);
+    assert.equal(p.api.payload().jog,null);
+    p.button('left',1,false); await p.frame(2300);
+    assert.equal(p.api.payload().jog,null);
+  },
+  async 'lost tracking stops drive and requires a fresh neutral stick'() {
+    const p = await page();
+    await p.frame(0); p.stick('left',0,-1); await p.frame(100);
+    assert.ok(p.api.payload().base[0]);
+    await p.frame(200,true,'left'); assert.equal(p.api.payload().base[0],0);
+    await p.frame(300); assert.equal(p.api.payload().base[0],0);
+    p.stick('left',0,0);await p.frame(400);
+    p.stick('left',0,-1);await p.frame(500);
+    assert.ok(p.api.payload().base[0]);
   },
   async 'changing joint mode refuses held motion controls'() {
     const p = await page(); p.button('left', 1, true);

@@ -37,8 +37,10 @@ def anchor(state):
     """Head motion is ours; all other movement invalidates this stationary epoch."""
     positions={f'{p["port"]}:{m["id"]}':m['position'] for p in state['ports'] for m in p['motors']
                if not (p['port']=='COM3' and m['id'] in (7,8))}
+    operator=state.get('operator',{})
+    revision='control_revision' if 'control_revision' in operator else 'seq'
     return {'controller_pid':state['server_pid'],'positions':positions,
-            'operator':{k:state.get('operator',{}).get(k) for k in ('epoch','seq')}}
+            'operator':{k:operator.get(k) for k in ('epoch',revision)}}
 
 
 def changed_anchor(previous,current):

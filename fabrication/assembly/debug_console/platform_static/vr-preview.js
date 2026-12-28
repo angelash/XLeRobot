@@ -105,7 +105,7 @@ if (typeof importScripts === 'function' && typeof document === 'undefined') {
     g.fillText(options.live ? `实色：已发送目标　白线：编码器反馈　${options.feedbackFresh ? '反馈正常' : '反馈过期／未知，等待更新'}` :
       `头部 水平 ${sim.head[0].toFixed(0)}° 俯仰 ${sim.head[1].toFixed(0)}°　底盘 ${sim.base[0].toFixed(2)} m / ${sim.base[1].toFixed(2)} m`, 24, H - 64);
     g.fillStyle = '#aebccd'; g.fillText(options.live ? '肩转／腕旋转相对本次参考；几何尺寸为示意，请与视频核对' :
-      options.jogMode ? `左臂逐关节 ${options.jointLabel} · 模型示意，非实机位置／碰撞判定` :
+      options.jogMode ? `逐关节 ${options.jointLabel} · 模型示意，非实机位置／碰撞判定` :
       '握把跟随 · 松开重置　模型示意，非实机位置／碰撞判定', 24, H - 24);
   }
 

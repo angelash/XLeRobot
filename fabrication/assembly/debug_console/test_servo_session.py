@@ -334,6 +334,28 @@ def test_reverse_legs_stay_inside_the_user_budget_and_a_stall_is_a_contact(runti
     assert again.reverse_budget(AUTH)['left_m'] == 0, 'The budget survives a restart'
 
 
+def test_rejected_preflight_does_not_spend_reverse_leg(runtime, servo, verified_direction):
+    sid=servo.start('preflight', True)['session_id']
+    runtime.session.ports['COM4'].regs[9][65]=32
+    with pytest.raises(ValueError,match='状态异常'):
+        servo.base(sid,-.03,AUTH)
+    assert servo.reverse_budget(AUTH)['used_m']==0
+    assert servo.reverse_budget(AUTH)['net_m']==0
+
+
+def test_unknown_write_outcome_survives_restart(runtime,servo,verified_direction,monkeypatch):
+    from fabrication.assembly.debug_console import rotation_scan
+    sid=servo.start('uncertain',True)['session_id']
+    def lost(*args):
+        raise TimeoutError('lost reply')
+    monkeypatch.setattr(rotation_scan,'bounded_travel',lost)
+    with pytest.raises(ValueError,match='lost reply'):
+        servo.base(sid,-.03,AUTH)
+    again=ServoSession(runtime,servo.root,watchdog=False)
+    with pytest.raises(ValueError,match='结果待核实'):
+        again.reverse_budget(AUTH)
+
+
 def test_a_blocked_reverse_leg_is_reported_as_base_contact(runtime, servo, verified_direction):
     from fabrication.assembly.debug_console.test_bounded_travel import moving_wheels
     moving_wheels(runtime, increment=20, cap=200)

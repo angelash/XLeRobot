@@ -228,19 +228,23 @@
       const h = hands[side];
       arms[side] = h.engage && h.state ? {engage: h.engage, pos: h.state.pos, pitch: h.state.pitch, roll: h.state.roll, orient: settings.orient} : null;
       // Missing tracking is unknown input, never a synthetic trigger release.
-      grip[side] = h.tracked ? (h.pad.trigger ?? 0) : null;
+      grip[side] = h.tracked && !h.lostInput ? (h.pad.trigger ?? 0) : null;
       if (h.tracked && h.pad.primary) { arms[side] = null; grip[side] = null; }
       if (h.homeActive) home[side] = true;
     }
     if (hands.left.pad.secondary || !inputReady) return {base: [0, 0], head: [0, 0], arms: {left: null, right: null},
       grip: {left: null, right: null}, jog: null, scale: settings.scale, ratio: settings.ratio};
-    if (jogMode && !homePending) return {base: [0, 0], head: M.head(hands.right.pad.stickX, hands.right.pad.stickY),
-      arms: {left: null, right: null}, grip: {left: null, right: null},
-      jog: hands.left.engage && hands.left.tracked ? {side: 'left', joint: jogJoint,
-        value: -M.deadzone(hands.left.pad.stickY), engage: hands.left.engage} : null,
-      scale: settings.scale, ratio: settings.ratio};
-    return {base: homePending ? [0, 0] : M.drive(hands.left.pad.stickX, hands.left.pad.stickY),
-      head: M.head(hands.right.pad.stickX, hands.right.pad.stickY), arms, grip,
+    const left = hands.left, right = hands.right;
+    const head = right.tracked && !right.lostInput ? M.head(right.pad.stickX,right.pad.stickY) : [0,0];
+    if (jogMode && !homePending) {
+      const side = left.engage ? 'left' : 'right', hand = hands[side];
+      const jog = hand.engage && hand.tracked && !hand.lostInput && !(left.engage && right.engage)
+        ? {side, joint:jogJoint, value:-M.deadzone(hand.pad.stickY), engage:hand.engage} : null;
+      return {base:[0,0], head:right.engage || right.jogStickHeld ? [0,0] : head,
+        arms:{left:null,right:null}, grip:{left:null,right:null}, jog, scale:settings.scale, ratio:settings.ratio};
+    }
+    return {base: homePending || !left.tracked || left.lostInput ? [0, 0] : M.drive(left.pad.stickX, left.pad.stickY),
+      head, arms, grip,
       home, scale: settings.scale, ratio: Math.max(.25, settings.ratio * (fine ? .5 : 1))};
   }
   function send(now) {
@@ -357,6 +361,11 @@
       lastPads[side] = pad.pressed;
       const pose = source.gripSpace && frame.getPose(source.gripSpace, refSpace);
       h.tracked = !!pose && !pose.emulatedPosition; h.pose = pose; h.source = source;
+      if (!h.tracked) h.lostInput = true;
+      else if (!pad.squeeze && !pad.primary && pad.trigger < .05 && Math.hypot(pad.stickX,pad.stickY) <= .15)
+        h.lostInput = false;
+      if (jogMode && side === 'right' && pad.squeeze) h.jogStickHeld = true;
+      if (Math.hypot(pad.stickX,pad.stickY) <= .15) h.jogStickHeld = false;
       if (!h.tracked && pad.primary) { h.homeBlocked = true; h.homeUsed = true; }
       if (!pad.primary) h.homeBlocked = false;
       for (const key of ['primary', 'secondary', 'stickPress', 'squeeze'])
@@ -366,7 +375,7 @@
       if (h.homeActive) h.homeUsed = true;
       if (pad.primary) { h.engage = 0; h.state = null; }
       // Clutch: a new grip re-anchors; releasing or losing tracking lets go.
-      if (pad.squeeze && !previous.squeeze && h.tracked && !pad.primary) {
+      if (pad.squeeze && !previous.squeeze && h.tracked && !h.lostInput && !pad.primary) {
         const q = pose.transform.orientation, p = pose.transform.position;
         h.engage = ++engageCounter; h.origin = [p.x, p.y, p.z];
         h.orientationOrigin = [q.x, q.y, q.z, q.w]; h.relativeAngles = {pitch: 0, roll: 0, yaw: 0};
@@ -385,16 +394,22 @@
     for (const side of ['left', 'right']) if (!seen.has(side)) {
       if (hands[side].pad.primary) { hands[side].homeBlocked = true; hands[side].homeUsed = true; }
       hands[side].homeActive = false;
+      hands[side].lostInput = true;
       hands[side].engage = 0; hands[side].pad = {}; hands[side].tracked = false;
       hands[side].state = null; hands[side].source = null;
       hands[side].pose = null;
+    }
+    if (jogMode && hands.left.engage && hands.right.engage) {
+      hands.left.engage = hands.right.engage = 0;
+      inputReady = false;
+      flash('两侧同时握住已暂停，松开握把和摇杆后再选一侧');
     }
     if (!inputReady && Object.values(hands).every(h => !h.pad.squeeze && !h.pad.primary && !h.pad.secondary &&
         Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) < .15 && (h.pad.trigger || 0) < .05)) inputReady = true;
   }
   function hasControlInput() {
     if (hands.left.pad.secondary || hands.right.pad.secondary) return false;
-    return Object.values(hands).some(h => h.tracked &&
+    return Object.values(hands).some(h => h.tracked && !h.lostInput &&
       (h.homeActive || (!h.pad.primary && (h.pad.squeeze || (h.pad.trigger || 0) > .05 || Math.hypot(h.pad.stickX || 0, h.pad.stickY || 0) > .15))));
   }
   function buttons(side, pad, previous, now, viewer) {
@@ -421,13 +436,13 @@
         } else {
           jogMode = !jogMode; inputReady = false;
           for (const h of Object.values(hands)) h.engage = 0;
-          flash(jogMode ? '左臂逐关节：短按 A 选关节，左握把＋左摇杆调整' : '已返回手部跟随；松开后重新握把对齐');
+          flash(jogMode ? '逐关节：短按 A 选关节，单侧握把和同侧摇杆调整' : '已返回手部跟随；松开后重新握把对齐');
         }
         return;
       }
       if (jogMode) {
         if (side === 'right') {
-          if (hands.left.engage || Math.abs(hands.left.pad.stickY || 0) > .15) flash('先松开左握把和左摇杆，再选关节');
+          if (Object.values(hands).some(h => h.engage || Math.abs(h.pad.stickY || 0) > .15)) flash('松开握把和摇杆再选关节');
           else { jogJoint = JOG_ORDER[(JOG_ORDER.indexOf(jogJoint) + 1) % JOG_ORDER.length]; flash('逐关节：' + JOINTS[jogJoint]); }
         }
         return;
@@ -451,7 +466,8 @@
     const p = payload();
     if (p.jog) {
       const key = ({1: 'pan', 2: 'lift', 3: 'elbow', 4: 'wrist', 5: 'roll'})[p.jog.joint];
-      sim.left[key] = M.clamp(sim.left[key] + p.jog.value * 6 * p.scale * dt, 160);
+      const arm = sim[p.jog.side];
+      arm[key] = M.clamp(arm[key] + p.jog.value * Math.min(6, 6 * p.scale) * dt, 160);
     }
     for (const side of ['left', 'right']) {
       const a = sim[side], input = p.arms[side];
@@ -695,7 +711,7 @@
     wrapText(g, hint, 28, 90, W - 56, 30);
     g.fillStyle = '#cbd5e1'; g.font = '23px system-ui, sans-serif';
     const lines = [];
-    lines.push(jogMode ? `左臂逐关节：${JOINTS[jogJoint]} · 短按 A 选择 · 短按 X 返回` : '手部跟随 · 短按 X 切换左臂逐关节准备');
+    lines.push(jogMode ? `逐关节 ${JOINTS[jogJoint]} · 同侧握把与摇杆 · A 选择 · X 返回` : '手部跟随 · 短按 X 切换逐关节');
     for (const side of ['left', 'right']) {
       const name = side === 'left' ? '左臂' : '右臂';
       const c = readiness?.channels?.[side];
@@ -719,7 +735,7 @@
         const c = readiness?.channels?.[key];
         if (c && !c.enabled) lines.push(`${key === 'head' ? '头部' : '底盘'}受限：${c.reason}`);
       }
-      if (jogMode) lines.push(`当前编码器 ${readiness?.channels?.left?.joints?.[jogJoint]?.position ?? '—'} · 目标速率最高 6°/s · 松开保持`);
+      if (jogMode) lines.push(`左 / 右编码器 ${['left','right'].map(s=>readiness?.channels?.[s]?.joints?.[jogJoint]?.position ?? '—').join(' / ')} · 最高 6°/s · 松开保持`);
       lines.push(`往返 ${rtt ?? '—'} ms　服务端 ${robot?.vr?.tick_ms ?? '—'} ms`);
       const age = feedbackAge();
       lines.push(`三视图：实色为已发送目标，白线为编码器；反馈 ${age === null ? '未知' : Math.round(age) + 'ms'}`);

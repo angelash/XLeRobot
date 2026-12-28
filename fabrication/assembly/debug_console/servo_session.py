@@ -296,6 +296,8 @@ class ServoSession:
     def reverse_budget(self, authorization):
         row = self._reverse_used().get(str(authorization or '').strip(), {})
         row = row if isinstance(row, dict) else {}
+        if row.get('pending_leg'):
+            raise ValueError('上一段轮速写入结果待核实，请按原动作回执复核')
         # forward_correction_m: legs recorded as reverse that the cameras showed moved toward the front
         # (sign error before the chassis direction was verified); the budget is net backward travel.
         back = max(0.0, float(row.get('used_m', 0.0)) - float(row.get('forward_correction_m', 0.0)))
@@ -369,47 +371,58 @@ class ServoSession:
         from .rotation_scan import chassis_direction
         if chassis_direction()[1] != 'camera_verified':
             raise ValueError('底盘前后方向未经相机核实，不执行后退（先写入chassis-direction.json）')
-        budget = self.reverse_budget(auth)
-        if distance_m < 0 and abs(distance_m) > budget['left_m'] + 1e-9:
-            raise ValueError(f'本授权后退额度{budget["budget_m"]*100:g}cm，已用{budget["used_m"]*100:.1f}cm')
-        if distance_m > 0 and budget['net_m'] + distance_m > FORWARD_LIMIT_M + 1e-9:
-            raise ValueError(f'前进会超出授权起点前方{FORWARD_LIMIT_M*100:g}cm（当前净位置{budget["net_m"]*100:+.1f}cm）')
         if not self.step_lock.acquire(blocking=False):
             raise ValueError('上一步尚未完成')
         try:
             self._check(session_id)
+            budget = self.reverse_budget(auth)
+            if distance_m < 0 and abs(distance_m) > budget['left_m'] + 1e-9:
+                raise ValueError(f'本授权后退额度{budget["budget_m"]*100:g}cm，已用{budget["used_m"]*100:.1f}cm')
+            if distance_m > 0 and budget['net_m'] + distance_m > FORWARD_LIMIT_M + 1e-9:
+                raise ValueError(f'前进会超出授权起点前方{FORWARD_LIMIT_M*100:g}cm（当前净位置{budget["net_m"]*100:+.1f}cm）')
             self.busy = True; self.last_call = self.clock()
             begun = time.perf_counter()
             from .rotation_scan import bounded_travel
+            # Persist a reservation before any possible write. A crash cannot renew the allowance.
+            used = self._reverse_used()
+            if used.get(auth,{}).get('pending_leg'):
+                raise ValueError('上一段轮速写入结果待核实')
+            original = used.get(auth)
+            row = dict(original or {'used_m': 0.0, 'legs': 0})
+            row['pending_leg'] = {'session':self.dir.name,'step':self.steps,'requested_m':distance_m,'at':now()}
+            used[auth] = row
+            path = self.authorization_root/'base-authorizations.json'
+            self.authorization_root.mkdir(parents=True,exist_ok=True)
+            atomic_json(path, used)
             try:
                 result = bounded_travel(self.runtime, self.lt._check_abort, float(distance_m), max_raw)
-            except Aborted as exc:
-                self._end(str(exc))
-                raise ValueError(str(exc)) from None
             except Exception as exc:  # noqa: BLE001 - every wheel fault ends the session holding the arms
                 try:
                     with open(self.dir/'steps.jsonl', 'a', encoding='utf-8') as f:
                         f.write(json.dumps({'n': self.steps, 'at': now(), 'label': str(label or '底盘后退')[:80], 'base_error': str(exc),
+                                            'velocity_attempted':getattr(exc,'velocity_attempted',None),
                                             'evidence': getattr(exc, 'rotation', None)}, ensure_ascii=False, default=str) + '\n')
                 except OSError:
                     pass
-                self._end('底盘后退失败：' + str(exc)[:80])
-                raise ValueError('底盘后退失败：' + str(exc)) from None
-            finally:
-                used = self._reverse_used()
-                row = used.get(auth) if isinstance(used.get(auth), dict) else {'used_m': 0.0, 'legs': 0}
-                if distance_m < 0:
-                    row['used_m'] = round(float(row.get('used_m', 0.0)) + abs(distance_m), 4)
-                else:
-                    row['forward_m'] = round(float(row.get('forward_m', 0.0)) + distance_m, 4)
-                row['legs'] = int(row.get('legs', 0)) + 1
-                row['last_at'] = now()
-                used[auth] = row
-                try:
-                    self.authorization_root.mkdir(parents=True,exist_ok=True)
-                    atomic_json(self.authorization_root/'base-authorizations.json', used)
-                except OSError:
-                    pass
+                self._end('底盘移动失败：' + str(exc)[:80])
+                if getattr(exc,'velocity_attempted',None) is False:
+                    if original is None:
+                        used.pop(auth)
+                    else:
+                        used[auth] = original
+                    atomic_json(path, used)
+                raise ValueError('底盘移动失败：' + str(exc)) from None
+            row.pop('pending_leg')
+            field = 'used_m' if distance_m < 0 else 'forward_m'
+            row[field] = round(float(row.get(field, 0.0)) + abs(distance_m), 4)
+            row['legs'] = int(row.get('legs', 0)) + 1
+            row['last_at'] = now()
+            row['last_wheel_estimate_m'] = result.get('wheel_distance_m_estimate')
+            try:
+                atomic_json(path, used)
+            except OSError:
+                self._end('行程回执写入失败，保留预留并停止')
+                raise
             contact = None
             if result.get('stopped_by') == 'stall':
                 contact = {'joint': 'base', 'reason': (result.get('stall') or {}).get('message', '底盘疑似碰撞'), 'at': now()}

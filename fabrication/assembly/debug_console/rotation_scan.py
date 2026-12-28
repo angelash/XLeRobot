@@ -110,6 +110,7 @@ def _bounded_pulse(runtime, check_abort, direction, duration, max_raw, advance=F
     if type(max_raw) is not int or not 60 <= max_raw <= speed_limit:
         raise ValueError(f'观察轮速仅允许60–{speed_limit}')
     before = {}
+    velocity_attempted = False
     stopped = threading.Event()
     stop_lock = threading.Lock()
     failures = []
@@ -289,12 +290,14 @@ def _bounded_pulse(runtime, check_abort, direction, duration, max_raw, advance=F
                 drive_write(port, motor, 40, 1, 1, 'enable')
                 if stopping.is_set() or clock()-started>=duration:
                     raise RuntimeError('轮组使能后脉冲已过期，未写入新轮速')
+                velocity_attempted = True
                 drive_write(port, motor, 46, encode_velocity(command[motor]), 2, 'command')
             runtime.wheels_commanded = True
             runtime.wheel_goals = [command[9], command[10]]
             applied=dict(command)
     except BaseException as exc:
         # Release the serial lock before joining the independent expiry path.
+        exc.velocity_attempted = velocity_attempted
         if timer is not None:
             stop()
             timer.cancel()
