@@ -9,8 +9,9 @@ installing one of these makes its `--robot.type=...` /
 `--teleop.type=...` available on any standard lerobot CLI
 (`lerobot-teleoperate`, `lerobot-record`, ...).
 
-Each package here is just a `pyproject.toml` plus a symlink back to the real
-code under `../src/` — nothing was moved or renamed.
+Each package builds directly from the matching directory under `../src/`.
+Hatch's wheel mapping works even on Windows checkouts where Git stores the
+symlink as a text file. Build from the repository with both directories present.
 
 - `xlerobot_model/` — shared SO101 kinematics helpers, used by the robot,
   teleoperator, and example code.
@@ -34,6 +35,10 @@ pip install -e software/plugins/lerobot_teleoperator_xlerobot_vr
 
 ## Verifying discovery
 
+Run `python scripts/check_robot_plugins.py` with Hatchling, LeRobot, Feetech
+and pyzmq installed. This builds and imports all five wheels and checks the
+three robot implementations against fake buses.
+
 ```bash
 python -c "
 from lerobot.utils.import_utils import register_third_party_plugins
@@ -47,5 +52,5 @@ for t in ['xlerobot', 'xlerobot_mecanum', 'xlerobot_2wheels']:
 
 ## Adding more
 
-Follow the same pattern: a new directory here with a `pyproject.toml` and a
-symlink to the corresponding folder under `../src/`.
+Use the same `tool.hatch.build.targets.wheel.force-include` mapping to the
+package's source directory and add the package to the discovery check.

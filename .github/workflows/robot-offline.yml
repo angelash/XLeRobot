@@ -1,0 +1,40 @@
+name: Robot offline checks
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "software/**"
+      - "deployment/**"
+      - "simulation/mujoco/**"
+      - "fabrication/assembly/debug_console/**"
+      - "scripts/check_robot_plugins.py"
+      - ".github/workflows/robot-offline.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: deployment/demos/requirements-research.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python -m pip install -r deployment/demos/requirements-research.txt pytest fastapi httpx
+      - run: python -m pip check
+      - run: python scripts/check_robot_plugins.py
+      - run: python -m pytest -q deployment/demos deployment/fieldmap/test_replay.py simulation/mujoco/test_differential.py
+      - run: node fabrication/assembly/debug_console/test_vr_clutch.cjs
+      - run: node fabrication/assembly/debug_console/test_vr_client.cjs
+      - run: node --check fabrication/assembly/debug_console/platform_static/demonstrations.js
