@@ -51,6 +51,11 @@ def index():
 def diagnostic_index():
     return FileResponse(STATIC/'index.html')
 
+@app.get('/api/owner-health')
+async def owner_health():
+    return runtime.owner_health()
+
+
 @app.get('/api/status')
 def status():
     return {**runtime.snapshot(),'server_pid':os.getpid(),'control_map':ORIGINAL_MAP if getattr(runtime,'control_profile','diagnostic')!='diagnostic' else CONTROL_MAP}

@@ -28,21 +28,28 @@
   }
   function wrap(deg){return ((deg+180)%360+360)%360-180;}
   function anchor(lift,elbow,wrist){
+    if(![lift,elbow,wrist].every(Number.isFinite))throw new Error('接合姿态必须是有限角度');
     const [x,z]=forward(lift,elbow), [l2,e2]=inverse(x,z,lift);
-    if(Math.abs(l2-lift)>1||Math.abs(e2-elbow)>1)throw new Error('当前折叠姿态不在跟随模型内');
+    if(Math.abs(l2-lift)>1e-6||Math.abs(e2-elbow)>1e-6)throw new Error('当前折叠姿态不在跟随模型内');
     const sum=lift+elbow+wrist, psi=PSI_OFFSET-sum;
     const tip=[x+TOOL*Math.cos(psi*RAD), z+TOOL*Math.sin(psi*RAD)];
-    return {x,z,sum,psi,tip,reach:PAN_OFFSET+tip[0],lift};
+    const reach=PAN_OFFSET+tip[0];
+    if(reach<=0)throw new Error('夹爪位于肩轴后方，无法确定跟随方向');
+    return {x,z,sum,psi,tip,reach,lift,elbow,wrist};
   }
   function follow(g,delta,pitch=0){
-    if(delta.some(d=>Math.abs(d)>MAX_DELTA))throw new Error('手柄位移超过0.6米');
-    const ahead=Math.max(g.reach+delta[0],MIN_REACH), pan=Math.atan2(delta[1],ahead)*DEG;
+    if(delta.length!==3||!Number.isFinite(pitch)||delta.some(d=>!Number.isFinite(d)||Math.abs(d)>MAX_DELTA))throw new Error('手柄位移超过0.6米');
+    if(!delta.some(Boolean)&&!pitch)return {pan:0,lift:g.lift,elbow:g.elbow,wrist:g.wrist,edge:false};
+    const minimum=Math.min(g.reach,MIN_REACH), requested=g.reach+delta[0];
+    const ahead=Math.max(requested,minimum), pan=Math.atan2(delta[1],ahead)*DEG;
     const tipX=Math.hypot(ahead,delta[1])-PAN_OFFSET, tipZ=g.tip[1]+delta[2], psi=g.psi+pitch;
     let wx=tipX-TOOL*Math.cos(psi*RAD), wz=tipZ-TOOL*Math.sin(psi*RAD);
-    const reach=Math.hypot(wx,wz), low=Math.abs(L1-L2)+1e-3, high=L1+L2-1e-3, edge=!(low<=reach&&reach<=high);
+    const original=Math.hypot(g.x,g.z), reach=Math.hypot(wx,wz);
+    const low=Math.min(original,Math.abs(L1-L2)+1e-3), high=Math.max(original,L1+L2-1e-3);
+    const edge=!(low<=reach&&reach<=high);
     if(edge){const s=Math.min(high,Math.max(low,reach))/reach;wx*=s;wz*=s;}
     const [lift,elbow]=inverse(wx,wz,g.lift);
-    return {pan,lift,elbow,wrist:PSI_OFFSET-psi-lift-elbow,edge};
+    return {pan,lift,elbow,wrist:PSI_OFFSET-psi-lift-elbow,edge:edge||requested<minimum};
   }
   function jawPoint(lift,elbow,wrist){
     const [x,z]=forward(lift,elbow), psi=(PSI_OFFSET-lift-elbow-wrist)*RAD;

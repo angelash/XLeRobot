@@ -26,6 +26,10 @@ FAULT_RETRY_S=1.0
 POSE_MARGIN_RAW=8
 
 
+class SupplyFault(ValueError):
+    """Repeated voltage excursion with otherwise normal current telemetry."""
+
+
 class OriginalRuntime(ControlRuntime):
     def __init__(self,session=None):
         super().__init__(session)
@@ -99,8 +103,14 @@ class OriginalRuntime(ControlRuntime):
 
     def update_controller_settings(self,payload):
         with self.io:
-            data=self.settings.merged(payload);online=self.controller['controller']=='online'
+            data=self.settings.validate(self.settings.merged(payload));online=self.controller['controller']=='online'
             changed=[k for k in MAPPING_KEYS if data.get(k)!=self.settings.data.get(k)]
+            if online and self.control_profile=='web':
+                overrides=data['axis_overrides']
+                before=self.settings.data['axis_overrides']
+                if any(before.get(k,{}).get('direction',1)!=overrides.get(k,{}).get('direction',1)
+                       for k in set(before)|set(overrides)):
+                    raise ValueError('请结束网页接管后再改逐轴方向，重新接合将使用新方向')
             if online and changed:
                 raise ValueError('接管中可以直接改速度、方向和容差；左右臂映射与底盘方向请先结束接管再改')
             old=self.settings.arm_ports();result=self.settings.save(data)
@@ -121,6 +131,7 @@ class OriginalRuntime(ControlRuntime):
         self.publish_operator_state(refresh_setup=True)
 
     def _require_not_calibrating(self):
+        self.settings.require_valid()
         if getattr(self,'limit_test',None) and self.limit_test.running:
             raise ValueError('限位自检进行中；请等待完成或点“立即停止”')
         if self.manual_calibration.active:raise ValueError('正在手动标定；请保存或结束标定后再准备/接管/开启扭矩')
@@ -371,13 +382,16 @@ class OriginalRuntime(ControlRuntime):
 
     def _supply_check(self,key,r):
         """Fault only on a reading that stays out of range, not a brief sag."""
+        if r[65]:
+            raise ValueError(f'{key} 设备状态异常 {r[65]}')
         volts=r[62]/10;temp=r[63]
-        if SUPPLY_MIN_V<=volts<=SUPPLY_MAX_V and temp<TEMP_MAX_C:
+        if SUPPLY_MIN_V<=volts<=SUPPLY_MAX_V and normal_temperature(temp,TEMP_MAX_C):
             self.supply_bad.pop(key,None);return
         count=self.supply_bad.get(key,0)+1;self.supply_bad[key]=count
         if count>=SUPPLY_BAD_READS:
             self.supply_bad.pop(key,None)
-            raise ValueError(f'供电/温度持续异常（{volts:.1f}V，{temp}°C）')
+            error=SupplyFault if normal_temperature(temp,TEMP_MAX_C) else ValueError
+            raise error(f'供电/温度持续异常（{volts:.1f}V，{temp}°C）')
         self.log('supply_sag',f'{key}瞬时读数{volts:.1f}V {temp}°C，继续观察',key=key,volts=volts,temp=temp)
 
     def motors(self):
@@ -447,7 +461,7 @@ class OriginalRuntime(ControlRuntime):
             elif not m['min']<=m['position']<=m['max']:
                 reasons.append(f'当前位置{m["position"]}不在设备限位{m["min"]}–{m["max"]}内；在整机标定里点“保存已采行程”后放开')
             if not SUPPLY_MIN_V<=m['voltage']<=SUPPLY_MAX_V or m['temperature']>=TEMP_MAX_C:reasons.append(f'供电/温度异常（{m["voltage"]}V，{m["temperature"]}°C）')
-            if key in self.joint_faults:reasons.append(self.joint_faults[key]['reason']+'（约1秒后自动重试）')
+            if key in self.joint_faults:reasons.append(self.joint_faults[key]['reason'])
             if not reasons and span<160:
                 note=f'设备限位只有{span*360/4096:.1f}°，仍是旧试控窗口；保存已采行程后放开'
             elif not reasons:note=f'可动范围 {span*360/4096:.0f}°'
@@ -461,7 +475,7 @@ class OriginalRuntime(ControlRuntime):
             m=motors.get(('COM4',i))
             if not m:reasons.append(f'COM4:{i}未读取')
             elif m['mode']!=1:reasons.append(f'COM4:{i}不是速度模式1')
-        if 'base' in self.joint_faults:reasons.append(self.joint_faults['base']['reason']+'（约1秒后自动重试）')
+        if 'base' in self.joint_faults:reasons.append(self.joint_faults['base']['reason'])
         forward,turn=self.settings.base_signs()
         channels['base']={'ready':not reasons,'reasons':reasons,
             'note':'轮径127mm/轮距250mm为资料值；前进'+('已反向' if forward<0 else '按方案A')+'，转向'+('已反向' if turn<0 else '正常')}
@@ -499,8 +513,8 @@ class OriginalRuntime(ControlRuntime):
         for i in (9,10):
             try:write_register(self.session.ports['COM4'],i,46,0,2)
             except Exception as exc:failures.append(f'轮{i} '+str(exc))
-        self.engine.wheels=[0,0];self.wheel_goals=[0,0]
         if failures:raise RuntimeError('；'.join(failures))
+        self.engine.wheels=[0,0];self.wheel_goals=[0,0]
         self.wheels_commanded=False
 
     def _drive_base(self,v,omega):
@@ -515,7 +529,9 @@ class OriginalRuntime(ControlRuntime):
             if r[33]!=1 or r[40]!=1:raise ValueError('轮子模式/扭矩发生变化')
             self._supply_check(f'COM4:{i}',r)
         self.wheels_commanded=True
-        for i in (9,10):write_register(p,i,46,encode_velocity(command[i]),2)
+        for i in (9,10):
+            if self.control_profile=='web':self.web_control.require_live_input()
+            write_register(p,i,46,encode_velocity(command[i]),2)
         self.wheel_goals=[command[9],command[10]];self.engine.wheels=list(self.wheel_goals)
 
     def whole_robot_setup(self):
@@ -713,15 +729,13 @@ class OriginalRuntime(ControlRuntime):
         failures=[]
         # Attempt every active joint and both wheels even if one port fails.
         if self.control_profile in ('original_hardware','original_joint','original_preset','web'):
+            if self.wheels_commanded:
+                try:self._zero_wheels()
+                except Exception as exc:failures.append(str(exc))
             for (port,i) in list(self.moving):
                 try:
                     self._hold_one((port,i))
                 except Exception as exc:failures.append(f'{port}:{i} '+str(exc))
-            if self.wheels_commanded:
-                for i in (9,10):
-                    try:write_register(self.session.ports['COM4'],i,46,0,2)
-                    except Exception as exc:failures.append(f'轮{i} '+str(exc))
-                if not failures:self.wheels_commanded=False
         self.engine.wheels=[0,0];self.direct_targets={};self.feedback_window={}
         self.grip_touched={'left':False,'right':False}
         if self.last_command and self.last_command.get('outcome')=='pending':self.last_command['outcome']='interrupted'
@@ -815,8 +829,6 @@ class OriginalRuntime(ControlRuntime):
             self._preset_joint('COM3',i,intent['head'][name]*axis['joint_rate_deg_s']*axis['direction'],dt)
         level=self.engine.speed_level;v=intent['base']['v']*level;omega=intent['base']['omega']*level
         fault=self.joint_faults.get('base')
-        if fault and time.monotonic()-fault['at']>=FAULT_RETRY_S:
-            self.joint_faults.pop('base',None);fault=None;self.log('joint_retry','底盘自动重试')
         if fault or 'COM4:9' in self.preset_blocked or 'COM4:10' in self.preset_blocked:
             if v or omega:self.original_notice('blocked','底盘未接入：'+((fault or {}).get('reason') or self.preset_blocked.get('COM4:9') or self.preset_blocked.get('COM4:10')))
             return
@@ -824,15 +836,17 @@ class OriginalRuntime(ControlRuntime):
         except ValueError as exc:
             self.joint_faults['base']={'reason':str(exc),'at':time.monotonic()}
             self._zero_wheels()
-            self.original_notice('joint_fault','底盘暂停：'+str(exc)+'；约1秒后自动重试，双臂继续可控')
+            self.original_notice('joint_fault','底盘暂停：'+str(exc)+'；检查后重新接管，双臂继续可控')
 
     def _preset_joint(self,port,i,rate,dt):
         key=f'{port}:{i}';label=self.motors().get((port,i),{}).get('label',key)
         fault=self.joint_faults.get(key)
-        if fault and time.monotonic()-fault['at']>=FAULT_RETRY_S:
-            # Transient faults (supply sag, a lost ACK) clear by themselves.
-            self.joint_faults.pop(key,None);fault=None
-            self.log('joint_retry',label+'自动重试',port=port,id=i)
+        if fault and fault.get('supply_only') and time.monotonic()-fault['at']>=FAULT_RETRY_S:
+            sample=read_registers(self.session.ports[port],i)
+            if (not sample[65] and sample[33]==0 and sample[40]==1
+                    and SUPPLY_MIN_V<=sample[62]/10<=SUPPLY_MAX_V and normal_temperature(sample[63],TEMP_MAX_C)):
+                self.joint_faults.pop(key,None);fault=None
+                self.log('joint_retry',label+'供电新读数恢复',port=port,id=i)
         reason=(fault or {}).get('reason') or self.preset_blocked.get(key)
         if reason:
             if rate:self.original_notice('blocked',label+'未接入：'+reason)
@@ -846,13 +860,17 @@ class OriginalRuntime(ControlRuntime):
         except ValueError as exc:self._joint_fault(port,i,label,exc)
 
     def _joint_fault(self,port,i,label,exc):
-        """Hold one joint after a refusal; it is retried automatically."""
-        self.joint_faults[f'{port}:{i}']={'reason':str(exc),'at':time.monotonic()}
+        """Only a verified supply recovery may retry in the current takeover."""
+        fault={'reason':str(exc),'at':time.monotonic(),'supply_only':isinstance(exc,SupplyFault)}
+        self.joint_faults[f'{port}:{i}']=fault
         try:
             if (port,i) in self.moving:self._hold_one((port,i))
-        except ValueError:pass
+        except Exception as hold_error:
+            fault.update(reason=f'{exc}；保持未确认：{hold_error}',supply_only=False)
+            raise RuntimeError(fault['reason']) from hold_error
         for table in (self.moving,self.direct_targets,self.feedback_window):table.pop((port,i),None)
-        self.original_notice('joint_fault',label+'暂停：'+str(exc)+'；约1秒后自动重试，其余部件继续可控')
+        recovery='等待供电复核' if fault['supply_only'] else '请检查后重新接管'
+        self.original_notice('joint_fault',label+'暂停：'+str(exc)+'；'+recovery)
 
     def _channel(self,key):
         value=self.readiness()[key]
@@ -968,6 +986,7 @@ class OriginalRuntime(ControlRuntime):
             # and could hide a real stall inside the trial tolerance.
             self.direct_targets[key]=float(self.moving.get(key,pos));return False
         if target==pos or self.moving.get(key)==target:return True
+        if self.control_profile=='web':self.web_control.require_live_input()
         if key not in self.moving:write_register(p,i,42,pos,2)
         # Track before the final write: a missing ACK can still mean the servo
         # accepted the goal, so the fault handler must attempt a hold here.
@@ -976,7 +995,8 @@ class OriginalRuntime(ControlRuntime):
         if self.control_profile=='web':
             if self.web_control.mode=='vr':speed*=self.web_control.scale
             speed=min(speed,self.web_control.goal_speed_cap(i))
-        write_register(p,i,46,min(1000,max(60,int(speed))),2)
+        write_register(p,i,46,min(1000,max(1,int(speed))),2)
+        if self.control_profile=='web':self.web_control.require_live_input()
         write_register(p,i,42,target,2)
         self.feedback_window.setdefault(key,{'origin':pos,'at':time.monotonic()})
         self.last_command={'port':port,'id':i,'label':e['label'],'origin':pos,'target':target,'outcome':'pending','time':now()}
@@ -1061,17 +1081,19 @@ class OriginalRuntime(ControlRuntime):
         direction=1 if expected>pos else -1;limit=e.get('max') if direction>0 else e.get('min')
         self.stall_marks[f'{port}:{i}']={'position':pos,'target':expected,'direction':direction,
                                          'soft_limit':limit,'time':now()}
-        # A VR gripper closing on an object falls through to the light squeeze below.
-        if self.control_profile=='web' and not self.web_control.squeeze_on_stall(key,pos,expected):
+        ref=self.reference(port,i) if i==6 else None
+        closing=bool(ref and (ref.get('closed_raw',0)-ref.get('open_raw',0))*(expected-pos)>0)
+        if self.control_profile=='web' and not (closing and self.web_control.squeeze_on_stall(key,pos,expected)):
             self.web_control.stop(f'{label}编码器反馈受阻，已结束网页控制，请观察后重新开启')
             return
         self.feedback_window.pop(key,None)
         try:
-            if i==6:
+            if i==6 and closing:
                 squeeze=pos+max(-40,min(40,expected-pos))
+                if self.control_profile=='web':self.web_control.require_live_input()
                 write_register(self.session.ports[port],i,42,squeeze,2)
                 self.moving[key]=squeeze;self.direct_targets[key]=float(squeeze)
-                self.original_notice('grip',label+'已夹住或受阻，保持轻夹；松开扳机张开')
+                self.original_notice('grip',label+'闭合受阻，保持有限位置差；松开扳机张开')
             else:
                 if key in self.moving:self._hold_one(key)
                 self.direct_targets[key]=float(pos)
@@ -1085,7 +1107,11 @@ class OriginalRuntime(ControlRuntime):
         if self.control_profile not in ('original_hardware','original_joint','original_preset','web'):return
         for key,window in list(self.feedback_window.items()):
             if time.monotonic()-window['at']<.8:continue
-            port,i=key;pos=word(read_registers(self.session.ports[port],i),56)
+            port,i=key
+            reg=read_registers(self.session.ports[port],i)
+            if reg[65] or reg[33]!=0 or reg[40]!=1:
+                raise ValueError(f'{port}:{i} 反馈状态、模式或扭矩异常')
+            pos=word(reg,56)
             expected=self.moving.get(key,pos);delta=abs(pos-window['origin'])
             reached=abs(pos-expected)<=(16 if self.control_profile=='original_joint' else 6)
             if not reached and abs(expected-window['origin'])>=4 and delta<2:

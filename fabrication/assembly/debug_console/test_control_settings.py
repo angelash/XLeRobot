@@ -18,6 +18,18 @@ def runtime(tmp_path,monkeypatch):
     return r
 
 
+def test_corrupt_settings_require_complete_recovery_and_preserve_source(tmp_path):
+    path=tmp_path/'settings.json'
+    path.write_text('{"arm_mapping":"swapped",',encoding='utf8')
+    settings=ControllerSettings(path)
+    assert settings.snapshot()['load_error']
+    with pytest.raises(ValueError):
+        settings.merged({'joint_rate_deg_s':10})
+    settings.save(settings.merged({**DEFAULTS,'arm_mapping':'swapped'}))
+    assert settings.arm_ports()['left']=='COM4' and not settings.load_error
+    assert next(tmp_path.glob('*.unreadable-*.json')).read_bytes().endswith(b'"swapped",')
+
+
 def test_settings_validate_persist_and_reject_unsafe_values(tmp_path):
     s=ControllerSettings(tmp_path/'settings.json')
     result=s.save({'arm_mapping':'swapped','joint_rate_deg_s':15,'grip_raw_s':200,'wheel_max_raw':900,'follow_delta_raw':128})

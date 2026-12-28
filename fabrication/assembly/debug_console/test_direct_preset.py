@@ -79,6 +79,19 @@ def test_preset_skips_unusable_joint_and_isolates_runtime_fault(runtime):
     assert ('COM3',3) in runtime.moving,'Other joints stay controllable'
 
 
+def test_device_alarm_never_retries_a_held_axis_on_timeout(runtime):
+    runtime.pad_time=time.monotonic()
+    runtime.begin_preset(True)
+    reg=runtime.session.ports['COM3'].regs[2]
+    reg[65]=32
+    before=word(reg,42)
+    step(runtime,pad([1,0,0,0,0,0]))
+    runtime.joint_faults['COM3:2']['at']-=3
+    reg[65]=0
+    step(runtime,pad([1,0,0,0,0,0]))
+    assert 'COM3:2' in runtime.joint_faults and word(reg,42)==before
+
+
 def test_preset_base_uses_forward_and_turn_settings_without_verification(runtime):
     runtime.pad_time=time.monotonic();runtime.begin_preset(True)
     p=runtime.session.ports['COM4'];v=lambda i:word(p.regs[i],46)

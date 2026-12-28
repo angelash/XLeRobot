@@ -56,6 +56,8 @@ def inverse_near(x, z, lift):
 
 def anchor(lift, elbow, wrist):
     """Geometry of the arm at grip time; raises ValueError outside the model."""
+    if not all(math.isfinite(v) for v in (lift, elbow, wrist)):
+        raise ValueError('接合姿态必须是有限角度')
     x, z = forward(lift, elbow)
     reason = '当前折叠姿态不在跟随模型内，先用逐关节调整，再松开重握'
     try:
@@ -63,12 +65,16 @@ def anchor(lift, elbow, wrist):
     except ValueError as exc:
         raise ValueError(reason) from exc
     # The IK has one branch; a pose it cannot reproduce must not be followed.
-    if abs(lift2 - lift) > 1 or abs(elbow2 - elbow) > 1:
+    if abs(lift2 - lift) > 1e-6 or abs(elbow2 - elbow) > 1e-6:
         raise ValueError(reason)
     total = lift + elbow + wrist
     psi = PSI_OFFSET - total
     tip = (x + TOOL_M * math.cos(math.radians(psi)), z + TOOL_M * math.sin(math.radians(psi)))
-    return {'x': x, 'z': z, 'sum': total, 'psi': psi, 'tip': tip, 'reach': PAN_OFFSET_M + tip[0], 'lift': lift}
+    reach = PAN_OFFSET_M + tip[0]
+    if reach <= 0:
+        raise ValueError('夹爪位于肩轴后方，无法确定跟随方向')
+    return {'x': x, 'z': z, 'sum': total, 'psi': psi, 'tip': tip, 'reach': reach, 'lift': lift,
+            'pose': (lift, elbow, wrist)}
 
 
 def follow(geometry, delta, pitch=0.):
@@ -81,9 +87,15 @@ def follow(geometry, delta, pitch=0.):
     the reach boundary along the same direction and reported as ``at_edge``.
     Raises ValueError for a tracking jump or a pose the model cannot solve.
     """
-    if any(abs(d) > MAX_DELTA_M for d in delta):
+    if len(delta) != 3 or not math.isfinite(pitch) or any(not math.isfinite(d) or abs(d) > MAX_DELTA_M for d in delta):
         raise ValueError('手柄位移超过0.6米，按追踪跳变丢弃')
-    ahead = max(geometry['reach'] + delta[0], MIN_REACH_M)
+    if not any(delta) and not pitch:
+        return 0., *geometry['pose'], False
+    # A clutch may start inside the guard band. Limit further penetration,
+    # without projecting a stationary arm onto a different joint solution.
+    minimum = min(geometry['reach'], MIN_REACH_M)
+    requested = geometry['reach'] + delta[0]
+    ahead = max(requested, minimum)
     pan = math.degrees(math.atan2(delta[1], ahead))
     tip_x = math.hypot(ahead, delta[1]) - PAN_OFFSET_M
     tip_z = geometry['tip'][1] + delta[2]
@@ -91,7 +103,9 @@ def follow(geometry, delta, pitch=0.):
     wx = tip_x - TOOL_M * math.cos(math.radians(psi))
     wz = tip_z - TOOL_M * math.sin(math.radians(psi))
     reach = math.hypot(wx, wz)
-    low, high = abs(L1 - L2) + 1e-3, L1 + L2 - 1e-3
+    original = math.hypot(geometry['x'], geometry['z'])
+    low = min(original, abs(L1 - L2) + 1e-3)
+    high = max(original, L1 + L2 - 1e-3)
     edge = not low <= reach <= high
     if edge:
         if reach < 1e-6:
@@ -102,7 +116,7 @@ def follow(geometry, delta, pitch=0.):
         lift, elbow = inverse_near(wx, wz, geometry['lift'])
     except ValueError as exc:
         raise ValueError('超出手臂工作空间') from exc
-    return pan, lift, elbow, PSI_OFFSET - psi - lift - elbow, edge
+    return pan, lift, elbow, PSI_OFFSET - psi - lift - elbow, edge or requested < minimum
 
 
 def jaw_point(lift, elbow, wrist):

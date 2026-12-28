@@ -147,6 +147,84 @@ def test_axis_setting_above_vr_cap_is_capped(vr):
     assert word(r.session.ports['COM3'].regs[2], 46) == int(VR_MAX_RATE_DEG_S * 4096 / 360)
 
 
+@pytest.mark.parametrize('pose', [(-105., 20., 80.), (30., 105., -90.)])
+def test_clutch_guard_bands_never_move_a_stationary_hand(vr, pose):
+    anchor = vk.anchor(*pose)
+    assert vk.follow(anchor, (0, 0, 0)) == (0., *pose, False)
+    assert vk.follow(anchor, (1e-10, 0, 0))[1:4] == pytest.approx(pose, abs=1e-4)
+    feed = Feed(vr, start(vr))
+    references(vr.runtime, angles=dict(zip((2, 3, 4), pose)))
+    before = writes(vr.runtime)
+    feed(12, arms={'left': hand(1)})
+    assert vr.active and writes(vr.runtime) == before
+
+
+def test_server_accepts_original_positive_reach_grid_without_any_jump():
+    checked = 0
+    for lift in range(-105, 86, 5):
+        for elbow in range(-85, 106, 5):
+            for wrist in range(-90, 91, 10):
+                pose = (lift, elbow, wrist)
+                try:
+                    grip = vk.anchor(*pose)
+                except ValueError:
+                    continue
+                checked += 1
+                assert vk.follow(grip, (0, 0, 0)) == (0., *pose, False)
+                assert vk.follow(grip, (1e-10, 0, 0))[1:4] == pytest.approx(pose, abs=1e-4)
+    assert checked == 20407
+
+
+def test_slow_poll_yields_to_expired_lease_before_publishing_partial_state(vr, monkeypatch):
+    from fabrication.assembly.debug_console import control_runtime
+    feed = Feed(vr, start(vr))
+    feed(base=(.5, 0))
+    before = vr.runtime.scan_sequence
+    original = control_runtime.read_registers
+    def delayed(*args):
+        vr.test_clock[0] += LEASE_S + .01
+        return original(*args)
+    monkeypatch.setattr(control_runtime, 'read_registers', delayed)
+    assert vr.runtime.scan() is False
+    assert vr.runtime.scan_sequence == before
+    assert not vr.active and not vr.runtime.wheels_commanded
+    assert not vr.stop_timing['physical_stop_verified']
+
+
+def test_clutch_changes_are_not_applied_to_live_anchors(vr):
+    feed = Feed(vr, start(vr))
+    feed(arms={'left': hand(1)})
+    with pytest.raises(ValueError, match='重新接合'):
+        vr.runtime.update_controller_settings({'axis_overrides': {'COM3:5': {'direction': -1}}})
+    assert vr.runtime.settings.axis('COM3', 5)['direction'] == 1
+
+
+def test_opening_stall_stops_instead_of_squeezing(vr):
+    feed = Feed(vr, start(vr))
+    feed(grip={'left': .25})
+    vr.runtime._stall(('COM3', 6), 2050, 2080)
+    assert not vr.active and '受阻' in vr.reason
+
+
+def test_changing_stick_cannot_reset_wheel_stall_window(vr):
+    feed = Feed(vr, start(vr))
+    for n in range(12):
+        feed(base=(.25 + n*.04, 0))
+        if not vr.active:
+            break
+    assert not vr.active and '未按目标方向' in vr.reason
+    assert not vr.runtime.wheels_commanded
+
+
+def test_readiness_rejects_stale_scans_and_missing_configuration(vr):
+    vr.runtime.scan()
+    vr.runtime.last_complete_scan -= 10
+    assert not vr.vr_readiness()['can_start']
+    vr.runtime.settings.load_error = '映射损坏'
+    with pytest.raises(ValueError, match='映射损坏'):
+        vr.start(True, 'vr')
+
+
 def test_regrip_reanchors_without_jump(vr):
     token = start(vr); feed = Feed(vr, token); r = vr.runtime
     feed(arms={'left': hand(1)}, scale=1)

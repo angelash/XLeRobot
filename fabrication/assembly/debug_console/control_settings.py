@@ -4,7 +4,7 @@ The arm mapping describes the logical controller side for each physical bus.
 It lets a mechanically reversed installation behave as the upstream layout.
 """
 from __future__ import annotations
-import json,os
+import json,os,shutil,uuid
 from pathlib import Path
 
 DEFAULTS={
@@ -39,7 +39,10 @@ def migrate_legacy(data):
 
 
 class ControllerSettings:
-    def __init__(self,path):self.path=Path(path);self.data=self.load()
+    def __init__(self,path):
+        self.path=Path(path)
+        self.load_error=None
+        self.data=self.load()
 
     def validate(self,data):
         data={**DEFAULTS,**(data or {})}
@@ -56,7 +59,7 @@ class ControllerSettings:
             if key not in valid_keys or not isinstance(value,dict) or not set(value)<=allowed:raise ValueError('逐轴设置键无效')
             item={}
             if 'direction' in value:
-                if value['direction'] not in (-1,1):raise ValueError('关节方向必须为±1')
+                if type(value['direction']) is not int or value['direction'] not in (-1,1):raise ValueError('关节方向必须为±1')
                 item['direction']=value['direction']
             for key_name,(low,high) in {'joint_rate_deg_s':LIMITS['joint_rate_deg_s'],'follow_delta_raw':LIMITS['follow_delta_raw'],'grip_raw_s':LIMITS['grip_raw_s']}.items():
                 if key_name in value:
@@ -74,19 +77,36 @@ class ControllerSettings:
         return data
 
     def load(self):
-        try:return self.validate(migrate_legacy(json.loads(self.path.read_text(encoding='utf-8'))))
-        except (OSError,ValueError,TypeError,json.JSONDecodeError):return dict(DEFAULTS)
+        try:
+            saved=json.loads(self.path.read_text(encoding='utf-8-sig'))
+            if not isinstance(saved,dict) or not ('arm_mapping' in saved or
+                                                  ('wheel_mapping' in saved and 'base_turn' not in saved)):
+                raise ValueError('缺少左右臂映射')
+            if 'axis_overrides' in saved and not isinstance(saved['axis_overrides'],dict):
+                raise ValueError('逐轴设置损坏')
+            return self.validate(migrate_legacy(saved))
+        except FileNotFoundError:
+            return self.validate({})
+        except (OSError,ValueError,TypeError) as exc:
+            self.load_error=f'控制设置读取失败，核对左右映射与逐轴方向后重新保存：{exc}'
+            return self.validate({})
+
+    def require_valid(self):
+        if self.load_error:
+            raise ValueError(self.load_error)
 
     def save(self,data):
         data=self.validate(data);self.path.parent.mkdir(parents=True,exist_ok=True)
+        if self.load_error and self.path.exists():
+            shutil.copyfile(self.path,self.path.with_suffix(f'.unreadable-{uuid.uuid4().hex}.json'))
         name=os.getpid();temporary=self.path.with_name(f'{self.path.name}.{name}.tmp')
         with temporary.open('w',encoding='utf-8') as f:
             json.dump(data,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
-        os.replace(temporary,self.path);self.data=data;return self.snapshot()
+        os.replace(temporary,self.path);self.data=data;self.load_error=None;return self.snapshot()
 
     def snapshot(self):
         ports=self.arm_ports()
-        return {**self.data,'logical_ports':ports,'logical_wheels':self.wheel_ids(),'limits':LIMITS,
+        return {**self.data,'load_error':self.load_error,'logical_ports':ports,'logical_wheels':self.wheel_ids(),'limits':LIMITS,
                 'description':'机械臂装反时选择swapped：手柄左杆控制物理左侧，换到另一块控制板'}
 
     def base_signs(self):
@@ -96,6 +116,8 @@ class ControllerSettings:
 
     def merged(self,patch):
         """Partial update: omitted fields keep their saved values."""
+        if self.load_error and any((patch or {}).get(k) is None for k in (*MAPPING_KEYS,'axis_overrides')):
+            raise ValueError(self.load_error)
         data={**self.data,**{k:v for k,v in (patch or {}).items() if v is not None}}
         if 'axis_overrides' in (patch or {}) and patch['axis_overrides'] is not None:
             data['axis_overrides']=patch['axis_overrides']

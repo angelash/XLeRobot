@@ -36,7 +36,6 @@ MODES = ('keys', 'vr')
 VR_MAX_RATE_DEG_S = 45.
 VR_MAX_GRIP_RAW_S = 400
 # Stick values are stepped so the wheel direction/ratio windows see stable commands.
-VR_BASE_STEP = .25
 VR_HEAD_DEADZONE = .05
 VR_JOG_RATE_DEG_S = 6.
 # User-observed physical left wrist: positive raw is opposite to clockwise.
@@ -64,6 +63,8 @@ class WebTeleop:
         self.mode = 'keys'
         self.vr_disabled = {}
         self.tick_ms = None
+        self.lock_wait_ms = 0.
+        self.stop_timing = None
         self.display_origins = {}
         self._reset_vr()
 
@@ -78,7 +79,8 @@ class WebTeleop:
         # Session tokens are deliberately absent from shared/polled status.
         result = {'active': self.active, 'seq': self.seq, 'lease_ms': int(LEASE_S * 1000),
                   'actions': sorted(self.actions), 'arm': self.arm, 'reason': self.reason,
-                  'blocked': dict(self.blocked), 'scale': self.scale, 'mode': self.mode}
+                  'blocked': dict(self.blocked), 'scale': self.scale, 'mode': self.mode,
+                  'lock_wait_ms': self.lock_wait_ms, 'last_stop': self.stop_timing}
         if self.mode == 'vr':
             result['vr'] = {
                 'arms': {s: {k: v.get(k) for k in ('state', 'reason', 'engage')} for s, v in self.vr_arms.items()},
@@ -143,11 +145,15 @@ class WebTeleop:
             disabled = vr_policy.read()
             motors = r.motors()
             complete = set(motors) == {(p, i) for p, ids in EXPECTED.items() for i in ids}
+            age = r.owner_health()['sample_age_ms']
+            problem = r.settings.load_error or ('缺少新鲜完整遥测' if age is None or age > 1500 else None)
             busy = (self.active or r.controller['controller'] == 'online' or r.agent.active
                     or r.manual_pose_active or r.limit_test.running or r.manual_calibration.active
                     or r.native_menu.status()['busy'])
             channels = {}
             def unavailable(port, ids):
+                if problem:
+                    return problem
                 # Preparation blocks belong to the previous session. This is a
                 # fresh read-only eligibility check, including persistent holds.
                 for i in ids:
@@ -155,6 +161,9 @@ class WebTeleop:
                         return r.service_blocked[f'{port}:{i}']
                     m = motors.get((port, i))
                     wheel = port == 'COM4' and i in (9, 10)
+                    if m and (m.get('status') or m.get('error') or not normal_temperature(m['temperature'], 50)
+                              or not 10.5 <= m['voltage'] <= 13):
+                        return '设备告警、温度或供电异常'
                     if (not m or m['mode'] != (1 if wheel else 0) or
                             (not wheel and (m['max'] - m['min'] < 24 or not m['min'] <= m['position'] <= m['max']))):
                         return '设备范围或当前位置未就绪'
@@ -197,7 +206,7 @@ class WebTeleop:
                 reason = disabled.get(name) or unavailable(port, ids)
                 channels[name] = {'enabled': not bool(reason), 'reason': reason}
             return {'can_start': complete and not busy and any(c['enabled'] for c in channels.values()),
-                    'reason': '已有控制或任务占用' if busy else '需两块控制板与16电机完整应答' if not complete else None,
+                    'reason': problem or ('已有控制或任务占用' if busy else '需两块控制板与16电机完整应答' if not complete else None),
                     'channels': channels, 'prepares_current_pose_on_start': True,
                     'active': self.active, 'read_only': True, 'feedback': self.pose_feedback(),
                     'speed_limits': vr_actions.speed_limits(r)}
@@ -257,15 +266,24 @@ class WebTeleop:
                 self._thread.start()
             return {**self.snapshot(), 'session_id': self.session_id}
 
+    def expired(self):
+        return self.active and (self.clock() - self.last_input > LEASE_S
+                                or self.clock() - self.started > MAX_SESSION_S)
+
+    def require_live_input(self):
+        if not self.active or self.expired():
+            raise ValueError('输入已过期，中止后续目标')
+
     def _check(self, session_id):
         if not self.active or session_id != self.session_id:
             raise ValueError('网页会话已结束或编号不符，请重新开启')
-        if self.clock() - self.last_input > LEASE_S:
+        if self.expired():
             self.stop('网页输入超过650ms未更新，已停止；需重新开启')
             raise ValueError(self.reason)
 
     def input(self, session_id, seq, actions, arm='left', scale=.5):
         r = self.runtime
+        received = self.clock()
         with r.io:
             self._check(session_id)
             if self.mode != 'keys':
@@ -277,7 +295,7 @@ class WebTeleop:
             if not math.isfinite(scale) or not .2 <= scale <= 1:
                 raise ValueError('速度比例必须在0.2–1之间')
             self.seq = seq; self.actions = frozenset(actions); self.arm = arm; self.scale = scale
-            self.last_input = self.clock()
+            self.last_input = received
             # Release packets stop immediately, without waiting for the worker.
             if not self.actions:
                 r._hold()
@@ -289,6 +307,7 @@ class WebTeleop:
         """Replace the complete VR state. Hand poses are displacements from the
         client's grip anchor; the robot-side anchor is taken on the next tick."""
         r = self.runtime
+        received = self.clock()
         with r.io:
             self._check(session_id)
             if self.mode != 'vr':
@@ -327,8 +346,8 @@ class WebTeleop:
                            or isinstance(a['engage'], bool) or not isinstance(a['engage'], int)
                            or a['engage'] < 0 for a in arms.values())):
                 raise ValueError('VR输入超出范围')
-            self.seq = seq; self.scale = scale; self.last_input = self.clock()
-            self.vr = {'base': tuple(round(x / VR_BASE_STEP) * VR_BASE_STEP for x in base),
+            self.seq = seq; self.scale = scale; self.last_input = received
+            self.vr = {'base': tuple(float(x) for x in base),
                        'head': tuple(0. if abs(x) < VR_HEAD_DEADZONE else float(x) for x in head),
                        'arms': {k: {'engage': a['engage'], 'pos': tuple(float(x) for x in a['pos']),
                                     'pitch': float(a['pitch']), 'roll': float(a['roll']),
@@ -355,6 +374,9 @@ class WebTeleop:
         port, i = key
         if self.mode != 'vr' or i != 6:
             return False
+        ref = self.runtime.reference(port, i)
+        if not ref or (ref['closed_raw'] - ref['open_raw']) * (expected - pos) <= 0:
+            return False
         for side, p in self.runtime.arm_ports().items():
             if p == port:
                 g = self.vr_grip[side]
@@ -370,10 +392,15 @@ class WebTeleop:
                 raise ValueError('会话编号不符，未停止其他会话')
             if not self.active:
                 return self.snapshot()
+            began = self.clock()
             self.active = False; self.actions = frozenset(); self.session_id = None
             self.reason = reason
             self._reset_vr()
             r._stop(reason)
+            self.stop_timing = {'input_age_ms': round(1000 * (began - self.last_input), 2),
+                                'hold_duration_ms': round(1000 * (self.clock() - began), 2),
+                                'wheel_write_pending': r.wheels_commanded,
+                                'physical_stop_verified': False}
             if r.controller.get('error') or (r.notice or {}).get('level') == 'error':
                 self.reason = r.controller['last_action']
             return self.snapshot()
@@ -382,8 +409,10 @@ class WebTeleop:
         # One worker survives quick stop/start cycles; it always reads current
         # session state while holding the serial owner's lock.
         while not self.runtime.stop_event.wait(.04):
+            waiting = time.perf_counter()
             with self.runtime.io:
                 if self.active:
+                    self.lock_wait_ms = round((time.perf_counter() - waiting)*1000, 2)
                     self.tick()
 
     def tick(self):
@@ -393,7 +422,7 @@ class WebTeleop:
         if r.controller['controller'] != 'online' or r.controller['paused']:
             self.stop(r.controller.get('pause_reason') or '控制已停止')
             return
-        if self.clock() - self.last_input > LEASE_S or self.clock() - self.started > MAX_SESSION_S:
+        if self.expired():
             self.stop('网页输入过期或会话到期，已停止；需重新开启')
             return
         dt = max(0., min(.1, self.clock() - self.last_tick)); self.last_tick = self.clock()
@@ -405,6 +434,7 @@ class WebTeleop:
                 self._apply_vr(dt)
             else:
                 self._apply(dt)
+            self.require_live_input()
             r._check_original_feedback()
         except Exception as exc:
             self.stop(('VR' if self.mode == 'vr' else '网页') + '动作已停止：' + str(exc))
@@ -496,26 +526,35 @@ class WebTeleop:
             if peak > limit:
                 v *= limit / peak; omega *= limit / peak
             command = r.wheel_command(v, omega)
-            signature = tuple(command[i] for i in (9, 10))
-            if self.base_window and self.base_window['signature'] == signature:
-                if self.clock() - self.base_window['at'] >= .8:
-                    deltas = {i: (readings[i] - self.base_window['positions'][i] + 2048) % 4096 - 2048 for i in (9, 10)}
-                    for i in (9, 10):
-                        sign = 0 if not command[i] else 1 if command[i] > 0 else -1
-                        if sign and deltas[i] * sign < 2:
-                            raise ValueError(f'轮{i}未按目标方向转动，已停止')
-                    if all(abs(command[i]) >= 40 for i in (9, 10)):
-                        travel = [abs(deltas[i] / command[i]) for i in (9, 10)]
-                        if abs(travel[0] - travel[1]) > max(.08, .45 * max(travel)):
-                            raise ValueError('双轮位移与目标比例明显不符，已停止')
-                    self.base_window = None
-            else:
-                self.base_window = None
-            if not self.base_window:
-                self.base_window = {'at': self.clock(), 'positions': readings, 'signature': signature}
+            self._wheel_feedback(command, readings)
         else:
             self.base_window = None
         r._drive_base(v, omega)
+
+    def _wheel_feedback(self, command, readings):
+        """Integrate the previous command over its actual duration, even while changing gears."""
+        now = self.clock()
+        window = self.base_window
+        if window:
+            elapsed = now - window['at']
+            dt = now - window['last']
+            for i in (9, 10):
+                window['expected'][i] += window['command'][i] * dt
+            if elapsed >= .8:
+                delta = {i: (readings[i]-window['positions'][i]+2048) % 4096-2048 for i in (9, 10)}
+                expected = window['expected']
+                for i in (9, 10):
+                    if abs(expected[i]) >= 2 and delta[i] * (1 if expected[i] > 0 else -1) < 2:
+                        raise ValueError(f'轮{i}未按目标方向转动，已停止')
+                if min(abs(expected[i]) for i in (9, 10)) >= 40 * elapsed:
+                    travel = [abs(delta[i] / expected[i]) * elapsed for i in (9, 10)]
+                    if abs(travel[0] - travel[1]) > max(.08, .45 * max(travel)):
+                        raise ValueError('双轮位移与目标比例明显不符，已停止')
+                window = None
+        if window is None:
+            window = {'at': now, 'positions': readings, 'expected': {9: 0., 10: 0.}}
+        window.update(last=now, command=command)
+        self.base_window = window
 
     def _apply_vr(self, dt):
         r = self.runtime; v = self.vr; touched = set()
@@ -679,7 +718,8 @@ class WebTeleop:
             if any(abs(proposal[i] - positions[i]) > r.settings.axis(port, i)['follow_delta_raw'] - 8 for i in group):
                 continue  # The servo is behind; the stall check still watches it.
             for i in group:
-                r._goal(port, i, proposal[i]); st['targets'][i] = proposal[i]
+                if r._goal(port, i, proposal[i]):
+                    st['targets'][i] = proposal[i]
         if limited:
             reasons.append('、'.join(dict.fromkeys(limited)) + '到达限位')
         st['state'] = 'boundary' if reasons else 'following'

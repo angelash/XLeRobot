@@ -50,6 +50,9 @@ def normalize_pad(raw: dict) -> dict:
 class ControlRuntime:
     def __init__(self, session=None):
         self.io = threading.RLock()
+        self.owner_thread = None
+        self.last_complete_scan = None
+        self.scan_sequence = 0
         self.session = session or TorqueSession()
         self.events = deque(maxlen=300)
         self.event_id = 0
@@ -90,17 +93,30 @@ class ControlRuntime:
 
     def start(self):
         self.log('startup','控制台 v2：单串口所有者 / Windows XInput；输入、命令、编码器反馈独立记录')
-        threading.Thread(target=self._monitor,daemon=True,name='hardware-owner').start()
+        self.owner_thread=threading.Thread(target=self._monitor,daemon=True,name='hardware-owner')
+        self.owner_thread.start()
         threading.Thread(target=self._pad_loop,daemon=True,name='gamepad-owner').start()
 
     def _check_ports(self):
         return resolve_ports()
+
+    def owner_health(self):
+        # Independent of io so a stalled serial operation can be diagnosed.
+        last=self.last_complete_scan
+        age=None if last is None else round((time.monotonic()-last)*1000,1)
+        alive=bool(self.owner_thread and self.owner_thread.is_alive())
+        return {'owner_alive':alive,'sample_sequence':self.scan_sequence,'sample_age_ms':age,
+                'telemetry_fresh':alive and age is not None and age<=1500 and not self.report.get('error')}
 
     def scan(self):
         # A bounded wheel stop has priority over a complete 16-motor poll.
         # Keep the last complete report (and its original timestamp) if this
         # scan cannot finish; never publish a fresh-looking partial report.
         def stop_due():
+            web=getattr(self,'web_control',None)
+            if web and web.expired():
+                web.stop('网页输入过期，已中断轮询并请求停车')
+                return True
             deadline=getattr(self,'bounded_wheel_deadline',None)
             return deadline is not None and time.perf_counter()+.025>=deadline
         if stop_due():return False
@@ -123,6 +139,8 @@ class ControlRuntime:
             ports.append({'port':name,'physical_port':getattr(self.session.ports[name],'port',name),
                           'connected':True,'error':None,'motor_count':len(motors),'motors':motors})
         self.report={'ports':ports,'updated_at':now()}
+        self.last_complete_scan=time.monotonic()
+        self.scan_sequence+=1
         return True
 
     def probe_motors(self, keys):
@@ -507,6 +525,7 @@ class ControlRuntime:
                 joints=[{'port':p,'id':i,**v} for (p,i),v in self.envelopes.items()],
                 settings={'step_raw':self.step_raw,'speed_raw':self.speed_raw,'session_limit':96},
                 serial_write_readbacks=write_readback_status(),
+                hardware_owner=self.owner_health(),
                 input_age_ms=round((time.monotonic()-self.pad_time)*1000) if self.pad_time else None)
             return result
 
