@@ -22,6 +22,11 @@ connections=studio.deviceConnections({preview_only:false,ports:[
 ]});
 assert.equal(connections[0].title,'逻辑COM3 / 实际COM8');
 assert.equal(connections[1].title,'逻辑COM4 / 实际COM9');
+const installed = studio.deviceConnections({control_settings:{logical_ports:{left:'COM4',right:'COM3'}}});
+assert.match(installed[0].detail,/右臂.*头部/);
+assert.match(installed[1].detail,/左臂.*双轮/);
+assert.match(studio.deviceConnections({})[0].detail,/映射待核对/);
+assert.match(studio.deviceConnections({control_settings:{load_error:'broken'}})[0].detail,/映射设置异常/);
 assert.equal(connections[0].state,'8个电机');
 assert.equal(connections[0].connected,true); // Torque off does not mean disconnected.
 connections=studio.deviceConnections({preview_only:false,error:'USB identity missing'});

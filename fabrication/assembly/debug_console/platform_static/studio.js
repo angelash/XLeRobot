@@ -106,7 +106,7 @@ const Studio = (() => {
     $('connection-dot').classList.toggle('online',!!status.upstream_connected);$('connection-text').textContent=status.upstream_connected?'服务已连接':'服务未连接';
     const strip=$('session-strip');strip.classList.toggle('warn',info.warn);strip.innerHTML=`<strong>${esc(info.text)}</strong><span>${esc(info.detail)}</span><span class="tag">${r.control_profile==='original_preview'?'运动学预览':r.control_profile==='original_joint'?'关节实机 · 起点±2.8°':r.control_profile==='original_hardware'?'末端实机':r.control_profile==='diagnostic'?'单关节调试 · LB＋方向键':'未选择目标'}</span>`;
     $('global-pause').disabled=!status.upstream_connected||c.controller!=='online'||c.paused;
-    if(route==='home'){$('stat-service').textContent=status.upstream_connected?'已连接':'离线';$('stat-session').textContent=info.text;$('stat-motors').textContent=motors;$('stat-assets').textContent=Object.values(status.counts||{}).reduce((a,b)=>a+b,0);}
+    if(route==='home' && $('stat-service')){$('stat-service').textContent=status.upstream_connected?'已连接':'离线';$('stat-session').textContent=info.text;$('stat-motors').textContent=motors;$('stat-assets').textContent=Object.values(status.counts||{}).reduce((a,b)=>a+b,0);}
     if(route==='devices')renderDevices(r);
     if(route==='data'){
       const rec=status.recording;$('record-start').disabled=!!rec||!status.upstream_connected;$('record-stop').disabled=!rec;
@@ -115,7 +115,14 @@ const Studio = (() => {
     if(route==='learning')$('environment-list').innerHTML=(status.environment||[]).map(e=>`<div class="env-row"><strong>${esc(e.name)}</strong> <span>${e.present?'环境存在':'未找到'}</span><div>${Object.entries(e.packages).filter(([,v])=>v).map(([k,v])=>`<span>${esc(k)} ${esc(v)}</span>`).join('')||'没有可索引的软件包'}</div></div>`).join('');
   }
   function deviceConnections(r,serviceConnected=true){
-    const rows=[['COM3','左臂 1–6 / 头部 7、8'],['COM4','右臂 1–6 / 双轮 9、10']].map(([role,detail])=>{
+    const mapping=r.control_settings?.logical_ports;
+    const arm=role=>{
+      if(r.control_settings?.load_error)return '臂映射设置异常';
+      if(!mapping||mapping.left===mapping.right)return '臂映射待核对';
+      return role===mapping.left?'左臂':role===mapping.right?'右臂':'臂映射待核对';
+    };
+    const rows=[['COM3','头部 7、8'],['COM4','双轮 9、10']].map(([role,accessory])=>{
+      const detail=`${arm(role)} 1–6 / ${accessory}`;
       const port=(r.ports||[]).find(p=>p.port===role),count=port?.motors?.length||0;
       const connected=serviceConnected&&!r.preview_only&&port?.connected!==false&&count>0;
       return {title:'逻辑'+role+' / '+(port?.physical_port?'实际'+port.physical_port:'实际端口待识别'),detail,connected,
@@ -127,7 +134,9 @@ const Studio = (() => {
   function renderDevices(r){
     const ports=r.ports||[],online=r.controller?.controller==='online';
     $('device-connections').innerHTML=deviceConnections(r,status.upstream_connected).map(row=>`<div class="device-line"><i class="status-dot ${row.connected?'good':''}"></i><div><strong>${esc(row.title)}</strong><small>${esc(row.detail)}</small></div><span class="tag">${esc(row.state)}</span></div>`).join('');
-    $('device-error').textContent=r.error||(r.preview_only?'当前为隔离预览，尚未读取控制板和电机；需切换为设备监控。手柄与相机状态单独显示。':ports.length?'已读取设备状态；监控不会自动开启扭矩或接管。':'等待设备状态；请检查供电、USB和设备身份。');
+    const owner=r.hardware_owner;
+    const freshness=owner ? `采样 #${owner.sample_sequence} · ${owner.sample_age_ms??'—'} ms · ${owner.telemetry_fresh?'遥测新鲜':'等待完整新遥测'}` : '';
+    $('device-error').textContent=r.error||r.control_settings?.load_error||(r.preview_only?'当前为隔离预览，尚未读取控制板和电机；需切换为设备监控。手柄与相机状态单独显示。':freshness||(ports.length?'已读取设备状态；监控不会自动开启扭矩或接管。':'等待设备状态；请检查供电、USB和设备身份。'));
     $('torque-reason').textContent=online?'接管仍在线：请由你在控制中心结束接管后再操作扭矩。':'扭矩操作需设备在线并确认人工支撑，结果以寄存器回读为准。';
     const allowed=!r.preview_only&&!online&&ports.length>0&&$('torque-confirm').checked&&status.upstream_connected;$('torque-on').disabled=!allowed;$('torque-off').disabled=!allowed;
     $('read-limits').disabled=r.preview_only||online||!ports.length;
