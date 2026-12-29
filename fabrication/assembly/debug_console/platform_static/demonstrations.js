@@ -68,35 +68,65 @@ const StudioDemos = (() => {
       </section>`;
     const list = get('demo-list'), slider = get('demo-frame'), review = get('demo-label');
     let episodes = [], current = null, frameVersion = 0, statusVersion = 0, busy = false;
+    let lastShown = '', pendingFrame;
+    const cameras = ['头部', '右腕', '左腕'];
+
+    async function decodeFrame(prefix, row, camera) {
+      const image = new Image();
+      image.id = `demo-img-${camera}`;
+      image.alt = cameras[camera];
+      const frame = row.cameras[camera];
+      if (!frame) return {image, label:'缺帧'};
+      image.src = `${prefix}/${camera}.jpg`;
+      try {
+        await image.decode();
+        return {image, label:`${frame.age_ms} ms`};
+      } catch {
+        image.removeAttribute('src');
+        return {image, label:'读取失败'};
+      }
+    }
+
     async function displayFrame() {
       const version = ++frameVersion;
       const prefix = `${base}/${list.value}/frames/${slider.value}`;
-      for (let c=0; c<3; c++) get(`demo-img-${c}`).removeAttribute('src');
-      get('demo-joints').textContent = '读取中';
+      get('demo-tick').textContent = lastShown ? `${lastShown} · 正在切换` : '正在读取样本';
       try {
         const row = await api(prefix);
         if (!active() || version !== frameVersion) return;
-        get('demo-tick').textContent = `${row.tick+1} / ${Number(slider.max)+1} · ${row.t.toFixed(3)} 秒`;
-        for (let c=0; c<3; c++) {
-          const image = get(`demo-img-${c}`), frame = row.cameras[c], caption = get(`demo-caption-${c}`);
-          caption.textContent = `相机 ${c} · ${frame ? `${frame.age_ms} ms` : '缺帧'}`;
-          image.onerror = () => { if (version === frameVersion) caption.textContent = `相机 ${c} · 读取失败`; };
-          if (frame) image.src = `${prefix}/${c}.jpg`;
-        }
+        // Publish the whole decoded set and its telemetry together. A newer scrub wins.
+        const frames = await Promise.all(cameras.map((_,i)=>decodeFrame(prefix,row,i)));
+        if (!active() || version !== frameVersion) return;
+        frames.forEach(({image,label},i)=>{
+          get(`demo-img-${i}`).replaceWith(image);
+          get(`demo-caption-${i}`).textContent = `${cameras[i]} · ${label}`;
+        });
+        lastShown = `${row.tick+1} / ${Number(slider.max)+1} · ${row.t.toFixed(3)} 秒`;
+        get('demo-tick').textContent = lastShown;
         get('demo-joints').textContent = `编码器  ${row.state.join('  ')}\n设备目标  ${row.action.join('  ')}`;
       } catch (error) {
-        if (active() && version === frameVersion) get('demo-joints').textContent = error.message;
+        if (active() && version === frameVersion) {
+          get('demo-tick').textContent = [lastShown, error.message].filter(Boolean).join(' · ');
+        }
       }
     }
     function select() {
+      clearTimeout(pendingFrame);
       frameVersion++;
+      lastShown = '';
+      cameras.forEach((name,i)=>{
+        get(`demo-img-${i}`).removeAttribute('src');
+        get(`demo-caption-${i}`).textContent = name;
+      });
+      get('demo-joints').textContent = '';
       const item = episodes.find(row=>row.id===list.value);
       const q = item?.quality;
       get('demo-review').hidden = !q?.ticks;
       get('demo-quality').textContent = item?.error || (q ? [
         `${q.ticks} 拍，实得 ${q.achieved_fps ?? '—'} Hz`,
         `源端 ${Object.values(q.owner_fps || {}).join(' / ') || '—'} 帧/秒`,
-        q.usable_for_training ? '已通过复核' : q.paired ? '等待独立成功复核' : q.reasons.join('、')
+        q.usable_for_training ? '已通过复核' : q.paired ? '等待独立成功复核' :
+          q.reasons.map(reason=>reason.replace(/^(\d+)次状态读取失败$/, '$1 拍状态未通过训练检查')).join('、')
       ].join(' · ') : '尚无已保存的样本');
       if (!q?.ticks) return;
       review.reset();
@@ -158,7 +188,11 @@ const StudioDemos = (() => {
     };
     get('demo-end').onclick = () => { if (current) change(`/${current}/stop`,{}); };
     list.onchange = select;
-    slider.oninput = displayFrame;
+    slider.oninput = () => {
+      frameVersion++;
+      clearTimeout(pendingFrame);
+      pendingFrame = setTimeout(()=>{ if (active()) displayFrame(); },60);
+    };
     get('demo-refresh').onclick = () => refresh().catch(e=>toast(e.message,true));
     review.onsubmit = async event => {
       event.preventDefault();
