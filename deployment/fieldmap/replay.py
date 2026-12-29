@@ -292,6 +292,7 @@ def hand_eye_check(data):
     residuals = [float(np.linalg.norm((a @ extrinsics @ b)[:3, 3] - board) * 1000) for a, b in test]
     return {
         "gripper_from_camera": extrinsics.tolist(),
+        "method": result["method"],
         "board_origin_m": board.tolist(),
         "validation_mm": residuals,
         "c4_translation": max(residuals) <= 5,

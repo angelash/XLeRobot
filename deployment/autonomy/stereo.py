@@ -251,17 +251,57 @@ def detect_markers(image, dictionary='apriltag_36h11', marker_length=None, intri
     return {'markers': markers, 'dictionary': dictionary}
 
 
+def _hand_eye_relative(gripper_r, gripper_t, target_r, target_t):
+    """Solve AX=XB for eye-in-hand samples using relative rotation vectors."""
+    # For G_i X C_i = fixed board, A = inv(G_j) G_i and B = C_j inv(C_i).
+    i, j = np.triu_indices(len(gripper_r), k=1)
+    inv_gj = gripper_r[j].transpose(0, 2, 1)
+    ra = inv_gj @ gripper_r[i]
+    rb = target_r[j] @ target_r[i].transpose(0, 2, 1)
+    ta = inv_gj @ (gripper_t[i] - gripper_t[j])
+    tb = target_t[j] - rb @ target_t[i]
+    # At pi the sign of each rotation axis is ambiguous.
+    a = np.stack([cv2.Rodrigues(r)[0].ravel() for r in ra])
+    b = np.stack([cv2.Rodrigues(r)[0].ravel() for r in rb])
+    use = (np.linalg.norm(a, axis=1) < np.pi - 1e-4) & (np.linalg.norm(b, axis=1) < np.pi - 1e-4)
+    u, singular, vt = np.linalg.svd(a[use].T @ b[use])
+    if singular[1] < max(1e-6, singular[0] * 1e-6):
+        raise ValueError('手眼标定旋转退化，需要不同轴的姿态')
+    rotation = u @ np.diag([1., 1., np.linalg.det(u @ vt)]) @ vt
+    lhs = (ra - np.eye(3)).reshape(-1, 3)
+    rhs = (rotation @ tb - ta).reshape(-1, 1)
+    translation, _, rank, _ = np.linalg.lstsq(lhs, rhs, rcond=None)
+    if rank < 3:
+        raise ValueError('手眼标定平移约束不足')
+    return rotation, translation
+
+
 def hand_eye(gripper_rotations, gripper_translations, target_rotations, target_translations):
-    """Gripper→camera transform (Tsai). Requires an OpenCV build with calibrateHandEye."""
-    if not hasattr(cv2, 'calibrateHandEye'):
-        raise RuntimeError('当前OpenCV缺少calibrateHandEye，请改由工作端计算')
+    """Return the camera pose in gripper coordinates, with translation in metres."""
     if len(gripper_rotations) < 3:
         raise ValueError('手眼标定至少需要3个姿态')
-    as_mats = lambda values: [np.asarray(v, np.float64).reshape(3, 3) if np.size(v) == 9 else cv2.Rodrigues(np.asarray(v, np.float64))[0] for v in values]
-    R, t = cv2.calibrateHandEye(as_mats(gripper_rotations), [np.asarray(v, np.float64).reshape(3, 1) for v in gripper_translations],
-                                as_mats(target_rotations), [np.asarray(v, np.float64).reshape(3, 1) for v in target_translations],
-                                method=cv2.CALIB_HAND_EYE_TSAI)
-    return {'R': R.tolist(), 't_m': t.ravel().tolist(), 'method': 'tsai'}
+    if not len(gripper_rotations) == len(gripper_translations) == len(target_rotations) == len(target_translations):
+        raise ValueError('手眼标定姿态必须一一对应')
+
+    def matrices(values):
+        return [np.asarray(v, np.float64).reshape(3, 3) if np.size(v) == 9
+                else cv2.Rodrigues(np.asarray(v, np.float64).reshape(3))[0] for v in values]
+
+    poses = (matrices(gripper_rotations), [np.asarray(v, np.float64).reshape(3, 1) for v in gripper_translations],
+             matrices(target_rotations), [np.asarray(v, np.float64).reshape(3, 1) for v in target_translations])
+    if not all(np.isfinite(part).all() for part in poses):
+        raise ValueError('手眼标定输入含非有限值')
+    if hasattr(cv2, 'calibrateHandEye'):
+        R, t = cv2.calibrateHandEye(*poses, method=cv2.CALIB_HAND_EYE_TSAI)
+        method = 'tsai'
+    else:
+        if len(gripper_rotations) > 300:
+            raise ValueError('车端相对运动标定最多接受300组姿态')
+        R, t = _hand_eye_relative(*map(np.asarray, poses))
+        method = 'relative-rotation-svd'
+    if not np.isfinite(R).all() or not np.isfinite(t).all():
+        raise ValueError('手眼标定求解无效')
+    return {'R': R.tolist(), 't_m': t.ravel().tolist(), 'method': method}
 
 
 def render_chessboard(cols, rows, square, K, rvec, tvec, size=(640, 480), dist=None):

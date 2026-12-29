@@ -135,9 +135,13 @@ def test_stopping_unknown_and_measured_low_obstacle():
     assert evaluate(data)["decision"] == "unknown"
 
 
-def test_camera_to_gripper_solution_is_checked_against_independent_boards():
+@pytest.mark.parametrize("fallback", [False, True])
+def test_camera_to_gripper_solution_is_checked_against_independent_boards(monkeypatch, fallback):
+    if fallback:
+        monkeypatch.delattr(cv2, "calibrateHandEye", raising=False)
     rng = np.random.default_rng(44)
     extrinsic = np.eye(4)
+    extrinsic[:3, :3] = cv2.Rodrigues(np.array([0.18, -0.23, 0.31]))[0]
     extrinsic[:3, 3] = [0.041, 0.012, 0.087]
     board = np.eye(4)
     board[2, 3] = 1
@@ -155,6 +159,8 @@ def test_camera_to_gripper_solution_is_checked_against_independent_boards():
             }
         )
     result = hand_eye_check({"samples": samples})
+    if fallback:
+        assert result["method"] == "relative-rotation-svd"
     assert result["c4_translation"]
     assert np.allclose(result["gripper_from_camera"], extrinsic)
     samples[-1]["camera_from_board"][0][3] += 0.02
