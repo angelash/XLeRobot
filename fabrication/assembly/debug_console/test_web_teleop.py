@@ -200,3 +200,24 @@ def test_api_validation_rejects_nan_unknown_fields_old_session_and_foreign_origi
         assert client.post('/api/web/input', json={'session_id': token, **body}).status_code in (409, 422)
     assert client.get('/api/web/status').json()['active']
     assert 'session_id' not in client.get('/api/web/status').json()
+
+
+def test_request_receipts_never_restore_inputs_or_reveal_session_tokens(web):
+    app = FastAPI()
+    install(app, lambda: web.runtime)
+    client = TestClient(app)
+    started = {'confirmed': True, 'request_id': '1' * 32}
+    token = client.post('/api/web/start', json=started).json()['session_id']
+    assert client.post('/api/web/start', json=started).status_code == 409
+    status = client.get('/api/web/receipt', params={'request_id': started['request_id']}).json()
+    assert status == {'operation': 'start', 'phase': 'acknowledged'}
+    assert client.post('/api/web/stop', json={}).status_code == 422
+    stopped = {'session_id': token, 'request_id': '2' * 32}
+    assert client.post('/api/web/stop', json=stopped).status_code == 200
+    assert client.post('/api/web/start', json=started).status_code == 409
+    assert not web.active
+    web.start(True)
+    assert client.post('/api/web/stop', json=stopped).status_code == 409
+    assert web.active
+    assert client.get('/api/web/receipt', params={'request_id': stopped['request_id']}).json() == {
+        'operation': 'stop', 'phase': 'acknowledged'}

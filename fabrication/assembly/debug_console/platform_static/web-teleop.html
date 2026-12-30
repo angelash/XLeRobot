@@ -10,11 +10,26 @@
     <div class="session-info"><div><span class="signal" id="signal"></span><strong id="session-state">尚未开启控制</strong><span id="connection" class="pill">读取设备…</span></div><p id="session-detail" role="status">按住才动，松开保持；空格或 Esc 停止。</p></div>
     <div class="session-actions"><label class="check"><input id="confirm" type="checkbox">运动范围内无人</label><button id="start" class="button primary" disabled>开启控制</button><button id="end" class="button" disabled>结束</button><button id="stop" class="button stop">■ 立即停止 <kbd>Space</kbd></button></div>
   </section>
+  <section id="quick-take" class="quick-take" aria-label="示范与诊断">
+    <span id="quick-state" role="status">读取录制状态</span>
+    <select id="quick-purpose" aria-label="本次记录用途">
+      <option value="diagnostic">诊断记录</option>
+      <option value="left">左臂示范</option>
+      <option value="dual">双臂示范</option>
+    </select>
+    <button class="button" id="quick-record" disabled>开始录制</button>
+    <a class="text-link" href="/#demos" target="_top" id="quick-review">复核记录 ↗</a>
+  </section>
   <section class="vision" aria-label="全部摄像头">
     <header class="vision-bar"><div class="section-title"><span class="eyebrow">LIVE VIEWS</span><h1>现场视野</h1><span id="camera-count" class="subtle"></span></div><div id="camera-selectors" class="camera-selectors" aria-label="显示或折叠相机"></div><button id="camera-collapse" class="text-button">全部折叠</button></header>
     <div id="camera-grid" class="camera-grid"></div><p id="camera-empty" class="camera-empty" hidden>视频已折叠，点击上方相机名称展开。机器人控制仍可用。</p>
   </section>
-  <main class="control-deck">
+  <nav class="panel-choice" aria-label="控制部位">
+    <button data-panel="arms" aria-pressed="true">手臂</button>
+    <button data-panel="drive" aria-pressed="false">底盘</button>
+    <button data-panel="head" aria-pressed="false">头部</button>
+  </nav>
+  <main class="control-deck" data-panel="arms">
       <section class="panel drive"><div class="panel-heading"><div><h2>底盘驾驶</h2></div><span class="subtle">↑ ↓ ← →</span></div>
         <div class="dpad" aria-label="底盘方向控制">
           <button data-motion="base.forward" class="motion forward" aria-label="底盘前进"><kbd>↑</kbd><span>前进</span></button>

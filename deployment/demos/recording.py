@@ -19,6 +19,7 @@ from .sync import quality
 CAMERAS = (0, 1, 2)
 SIDES = ("left", "right")
 NAMES = [f"{side}_{joint}" for side in SIDES for joint in range(1, 7)]
+CHANNELS = {"dual": NAMES, "left": NAMES[:6], "diagnostic": NAMES}
 MANUAL = {"web", "original_hardware", "original_preset", "original_joint"}
 
 
@@ -45,26 +46,36 @@ def episode_dir(root, identifier):
     return folder
 
 
-def check_rows(rows, fps):
-    report = quality(rows, fps)
+def check_rows(rows, fps, purpose="dual"):
+    # Transport timing and suitability for a particular task are separate.
+    report = quality([dict(row, state_error=None) for row in rows], fps)
+    report["state_errors"] = sum(bool(row.get("state_error")) for row in rows)
     reasons = list(report["reasons"])
+    timing = list(reasons)
+    channels = CHANNELS[purpose]
     period = 1 / fps
     previous = {}
+    faults = Counter()
     for i, row in enumerate(rows):
+        for name, issues in row.get("joint_errors", {}).items():
+            for issue in issues:
+                faults[f"{name} · {issue}"] += 1
         for field in ("state", "action"):
             values = row.get(field)
             if (
                 not isinstance(values, list)
-                or len(values) != 12
+                or len(values) != len(channels)
                 or any(type(n) is not int or not 0 <= n <= 4095 for n in values)
             ):
-                reasons.append("缺少完整双臂位置或设备目标")
-        if not 0 <= row["state_ms"] <= 1000 * period or row["state_error"]:
-            reasons.append("遥测过期或设备未就绪")
+                reasons.append("缺少所需关节位置或设备目标")
+        if row["state_error"] or any(k in channels for k in row.get("joint_errors", {})):
+            reasons.append("所需关节未就绪")
+        if not 0 <= row["state_ms"] <= 1000 * period:
+            timing.append("扫描耗时超过采样周期")
         if row["tick"] != i or (i and row["scan_sequence"] <= rows[i - 1]["scan_sequence"]):
-            reasons.append("硬件采样序号不连续或复用")
+            timing.append("硬件采样序号不连续或复用")
         if i and row["t"] - rows[i - 1]["t"] > 1.5 * period:
-            reasons.append("采集断点")
+            timing.append("采集断点")
         for camera, frame in row["cameras"].items():
             if "sequence" not in frame:
                 continue
@@ -75,10 +86,15 @@ def check_rows(rows, fps):
                 or not 0 <= frame["age_ms"] <= 1500 * period
                 or not math.isclose(observed_age, frame["age_ms"], abs_tol=0.01)
             ):
-                reasons.append("相机序号重复、回跳或图像过期")
+                timing.append("相机序号重复、回跳或图像过期")
             previous[camera] = seq
     if not any(a.get("action") != b.get("action") for a, b in zip(rows, rows[1:])):
-        reasons.append("没有观测到双臂目标变化")
+        reasons.append("未观测到所需关节目标变化")
+    report.update(timing_ok=not timing, timing_reasons=list(dict.fromkeys(timing)),
+                  channel_issues=dict(faults), distinct_scans=len({row["scan_sequence"] for row in rows}))
+    reasons.extend(timing)
+    if purpose == "diagnostic":
+        reasons.append("诊断记录仅供回放")
     report.pop("training_blocker", None)
     report.update(scope="device_readback", reasons=list(dict.fromkeys(reasons)), paired=not reasons)
     return report
@@ -111,7 +127,9 @@ class Recorder:
                 "reason": take.error,
             }
 
-    def start(self, task, seconds=60, fps=15):
+    def start(self, task, seconds=60, fps=15, purpose="dual"):
+        if purpose not in CHANNELS:
+            raise ValueError("未知录制用途")
         if not isinstance(task, str) or not task.strip() or len(task) > 120:
             raise ValueError("需要简短的示范任务")
         if type(seconds) is not int or not 1 <= seconds <= 600 or type(fps) is not int or not 1 <= fps <= 30:
@@ -119,7 +137,7 @@ class Recorder:
         with self.lock:
             if self.take:
                 raise ValueError("上一段演示尚未结束")
-            take = Take(self, task.strip(), seconds, fps)
+            take = Take(self, task.strip(), seconds, fps, purpose)
             self.take = take
             try:
                 take.thread.start()
@@ -163,8 +181,9 @@ class Recorder:
 
 
 class Take:
-    def __init__(self, owner, task, seconds, fps):
+    def __init__(self, owner, task, seconds, fps, purpose="dual"):
         self.owner = owner
+        self.purpose = purpose
         self.identifier = uuid.uuid4().hex
         self.start = owner.clock()
         self.deadline = self.start + seconds
@@ -178,7 +197,8 @@ class Take:
             "fps": fps,
             "status": "recording",
             "created": datetime.now(timezone.utc).isoformat(),
-            "joint_names": NAMES,
+            "purpose": purpose,
+            "joint_names": CHANNELS[purpose],
             "action_source": "device_goal_position_raw",
             "state_source": "encoder_position_raw",
             "camera_ids": list(CAMERAS),
@@ -246,16 +266,21 @@ class Take:
         if self.identity is not None and self.identity != identity:
             self.end("接管来源、物理映射或标定发生变化")
             return
-        errors = [
-            m["id"]
-            for m in joints
-            if m["mode"]
-            or m["status"]
-            or m["error"]
-            or not m["torque"]
-            or not m["min"] <= m["position"] <= m["max"]
-            or not m["min"] <= m["goal"] <= m["max"]
-        ]
+        errors = {}
+        for name, m in zip(NAMES, joints):
+            issues = []
+            if m["mode"]:
+                issues.append("模式异常")
+            if m["status"] or m["error"]:
+                issues.append("设备告警")
+            if not m["torque"]:
+                issues.append("已卸力")
+            if not m["min"] <= m["position"] <= m["max"]:
+                issues.append("实读越界")
+            if not m["min"] <= m["goal"] <= m["max"]:
+                issues.append("目标越界")
+            if issues:
+                errors[name] = issues
         frames = {}
         for camera in CAMERAS:
             try:
@@ -275,17 +300,22 @@ class Take:
             self.end("相机采集会话发生变化")
             return
         now = self.owner.clock()
+        required = joints[:len(CHANNELS[self.purpose])]
         row = {
             "tick": self.count,
             "t": now - self.start,
             "scan_sequence": runtime.scan_sequence,
             "state_ms": round((now - scan_start) * 1000, 3),
-            "state_error": "异常关节" if errors else None,
-            "state": [m["position"] for m in joints],
-            "action": [m["goal"] for m in joints],
+            "joint_errors": errors,
+            "state_error": "异常关节" if errors.keys() & set(CHANNELS[self.purpose]) else None,
+            "state": [m["position"] for m in required],
+            "action": [m["goal"] for m in required],
             "input_seq": web.seq if profile == "web" else None,
             "cameras": {},
         }
+        if self.purpose == "left":
+            row["excluded_right"] = [{"position": m["position"], "goal": m["goal"],
+                                      "torque": m["torque"]} for m in joints[6:]]
         self.enqueue(("sample", row, frames))
         self.count += 1
 
@@ -308,7 +338,8 @@ class Take:
                         continue
                     if entry[0] == "event":
                         events[entry[1]["type"]] += 1
-                        if entry[1]["type"] == "goal_written" and 1 <= entry[1]["joint"] <= 6:
+                        if (entry[1]["type"] == "goal_written" and 1 <= entry[1]["joint"] <= 6
+                                and (self.purpose != "left" or entry[1].get("port") == self.info["arm_ports"]["left"])):
                             arm_writes += 1
                         actions.write(json.dumps(entry[1], allow_nan=False) + "\n")
                         continue
@@ -327,7 +358,7 @@ class Take:
                         previous[camera] = frame.sequence
                     output.write(json.dumps(row, allow_nan=False) + "\n")
                     rows.append(row)
-            report = check_rows(rows, self.fps)
+            report = check_rows(rows, self.fps, self.purpose)
             if self.source_latest and len(rows) > 1:
                 duration = rows[-1]["t"] - rows[0]["t"]
                 if duration > 0:
@@ -339,7 +370,7 @@ class Take:
                     }
             report["robot_commands"] = events["goal_written"]
             if not arm_writes or not events["input"]:
-                report["reasons"].append("缺少手动输入或双臂成功写入事件")
+                report["reasons"].append("缺少手动输入或所选手臂的写入事件")
             if self.error:
                 report["reasons"].append(self.error)
             report["paired"] = not report["reasons"]

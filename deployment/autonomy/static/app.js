@@ -84,4 +84,4 @@ document.addEventListener('click',e=>{
   if(!confirm(adopt?'确认由你采用这项结果作为默认值？旧的同类结果会退役。':'确认退役这项结果？'))return;
   action(b,async()=>{await request((type==='model'?'/learning/models/':'/calibrations/')+id+'/review',{action:act,reviewer:'user',note:'页面审核'});await loadLearning();});
 });
-refresh();loadLearning();setInterval(refresh,4000);
+refresh();loadLearning();setInterval(()=>{if(!document.hidden&&!globalThis.frameElement?.closest('[hidden]'))refresh();},4000);

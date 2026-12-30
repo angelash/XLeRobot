@@ -89,8 +89,8 @@ if(direct){
   $('head-state').textContent=`头部实测计数：${[7,8].map(id=>heads.find(m=>m.id===id)?.position??'—').join(' / ')}`;
 }
 $('hardware-time').textContent=s.updated_at||'未访问串口';$('motors').innerHTML=(s.ports||[]).map(p=>`<h3>${esc(p.port)}</h3><table class="motor-table"><thead><tr><th>关节</th><th>实测</th><th>目标</th><th>设备范围</th><th>模式</th><th>扭矩</th></tr></thead><tbody>${p.motors.map(m=>`<tr><td>${esc(m.label)}</td><td>${m.position}</td><td>${m.goal}</td><td>${m.min}–${m.max}</td><td>${m.mode}</td><td>${m.torque?'开':'关'}</td></tr>`).join('')}</tbody></table>`).join('');renderMapping(s);if(typeof renderCalibration==='function')renderCalibration(s);if(typeof renderLimitTest==='function')renderLimitTest(s);if(typeof renderManualPose==='function')renderManualPose(s);}
-async function refresh(){if(refreshing)return;refreshing=true;try{render(await api('/api/original/status'));lastStatus=Date.now();const r=await api('/api/events?after='+seq);if(r.last_seq<seq){seq=0;eventRows=[];}for(const e of r.events){seq=Math.max(seq,e.seq);if(!['input','axes'].includes(e.kind))eventRows.unshift(e);}eventRows.length=Math.min(80,eventRows.length);$('events').innerHTML=eventRows.map(e=>`<li><time>${new Date(e.time).toLocaleTimeString('zh-CN')}</time><span>${esc(e.kind)}</span><span>${esc(e.message)}</span></li>`).join('');}catch(e){lastStatus=0;$('message').textContent='状态不可用：'+e.message;$('start').disabled=true;$('resume').disabled=true;}finally{refreshing=false;}}
-async function command(path,body={}){busy=true;$('message').textContent='正在处理…';try{await api(path,body);$('message').textContent='已处理';}catch(e){$('message').textContent='未执行：'+e.message;}finally{busy=false;await refresh();}}
+async function refresh(){if(refreshing||!panelVisible())return;refreshing=true;try{render(await api('/api/original/status'));lastStatus=Date.now();if(!panelVisible())return;const r=await api('/api/events?after='+seq);if(r.last_seq<seq){seq=0;eventRows=[];}for(const e of r.events){seq=Math.max(seq,e.seq);if(!['input','axes'].includes(e.kind))eventRows.unshift(e);}eventRows.length=Math.min(80,eventRows.length);$('events').innerHTML=eventRows.map(e=>`<li><time>${new Date(e.time).toLocaleTimeString('zh-CN')}</time><span>${esc(e.kind)}</span><span>${esc(e.message)}</span></li>`).join('');}catch(e){lastStatus=0;$('message').textContent='状态不可用：'+e.message;$('start').disabled=true;$('resume').disabled=true;}finally{refreshing=false;}}
+async function command(path,body={}){busy=true;$('message').textContent='正在处理…';try{await api(path,body);trackSession(path);$('message').textContent='已处理';}catch(e){$('message').textContent='未执行：'+e.message;}finally{busy=false;await refresh();}}
 function openCalibration(){if(typeof calibrationOpen!=='undefined')calibrationOpen=true;if(latest&&typeof renderCalibration==='function')renderCalibration(latest);$('calibration-panel').scrollIntoView({behavior:'smooth',block:'start'});}
 $('prepare').onclick=()=>command('/api/hardware/prepare',{confirmed:$('confirm').checked});
 $('settings-form').oninput=e=>{settingsDirty=true;$('settings-state').textContent='有未保存修改';const slider=sliders.find(([id])=>id===e.target.id);if(slider)$(slider[0]+'-out').textContent=e.target.value+' '+slider[2];};
@@ -105,4 +105,32 @@ $('settings-reset').onclick=()=>{settingsDirty=false;settingsSignature='';$('set
 $('readiness').onclick=e=>{if(e.target.closest('[data-open-calibration]'))openCalibration();};
 $('start').onclick=()=>command('/api/original/start',{target:$('target').value,confirmed:$('confirm').checked});$('pause').onclick=()=>command('/api/original/pause');$('resume').onclick=()=>command('/api/controller/resume');$('stop').onclick=()=>command('/api/controller/stop');
 $('target').onchange=()=>{$('confirm').checked=false;mappingSignature='';if(latest)render(latest);};$('confirm').onchange=()=>{if(latest)render(latest);};$('mapping').onclick=e=>{const key=e.target.closest('[data-key]')?.dataset.key;if(key){selected=key;renderMapping(latest);$('mapping-detail').scrollIntoView({behavior:'smooth',block:'center'});}};
-setInterval(refresh,250);setInterval(()=>{if(!document.hidden&&lastStatus&&Date.now()-lastStatus<1500)api('/api/controller/heartbeat',{}).catch(()=>{});},600);refresh();
+let beganHere = false;
+function panelVisible() {
+  return !document.hidden && !globalThis.frameElement?.closest('[hidden]');
+}
+function trackSession(path) {
+  if (path==='/api/original/start' || path==='/api/controller/resume') beganHere=true;
+  if (path==='/api/controller/stop') beganHere=false;
+}
+setInterval(refresh,250);
+setInterval(()=>{
+  const controller = latest?.control_profile?.startsWith('original_') && latest?.controller;
+  if (!controller || controller.controller!=='online') beganHere=false;
+  if (beganHere && !controller.paused && panelVisible() && lastStatus && Date.now()-lastStatus<1500) {
+    api('/api/controller/heartbeat',{}).catch(()=>{});
+  }
+},600);
+refresh();
+
+// Keep the session dock and active calibration visible. Reference panels can
+// stay mounted so a status update never discards local form state.
+if(globalThis.frameElement){
+  for(const [selector,title] of [['.mapping-section','按键映射和关节说明'],['.log-section','控制事件与诊断记录']]){
+    const section=document.querySelector(selector);
+    if(!section)continue;
+    const group=document.createElement('details');group.className='optional-info';
+    const summary=document.createElement('summary');summary.textContent=title;
+    section.before(group);group.append(summary,section);
+  }
+}

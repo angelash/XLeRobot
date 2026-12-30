@@ -4,6 +4,18 @@ const visuals=fs.readFileSync(__dirname+'/platform_static/diagrams.js','utf8');
 const context=vm.createContext({module:{exports:{}},console});
 vm.runInContext(visuals+'\n'+source,context);
 const studio=context.module.exports;
+const workspaces=fs.readFileSync(__dirname+'/platform_static/workspaces.js','utf8');
+vm.runInContext(workspaces+'\nthis.stopTarget=StudioDesk.target;',context);
+const stopPlan=(profile,paused=false)=>context.stopTarget({upstream_connected:true,runtime:{
+    control_profile:profile,controller:{controller:'online',paused}
+}});
+assert.equal(stopPlan('web')[1],'/api/controller/stop');
+assert.equal(stopPlan('diagnostic')[1],'/api/controller/stop');
+assert.equal(stopPlan('original_hardware')[1],'/api/original/pause');
+assert.equal(stopPlan('original_hardware',true)[1],'/api/controller/stop');
+assert.equal(context.stopTarget({job:{kind:'grasp'}})[1],'/api/platform/grasp/stop');
+assert.equal(context.stopTarget({job:{kind:'autonomy'}})[1],'/api/platform/fieldmap/autonomy/stop');
+assert.equal(context.stopTarget({upstream_connected:false}),null);
 assert.equal(studio.esc('<img src=x onerror=alert(1)>'),'&lt;img src=x onerror=alert(1)&gt;');
 const unsafe=studio.markdown('# Manual\n<script>alert(1)</script>\n[bad](javascript:alert)\n[link](https://github.com/example)\n```html\n<img onerror=x>\n```');
 assert(!unsafe.includes('<script>')&&!unsafe.includes('<img'));

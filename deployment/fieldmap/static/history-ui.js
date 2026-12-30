@@ -264,6 +264,12 @@ async function init(){
   $('timeZone').textContent=`时间：${Intl.DateTimeFormat().resolvedOptions().timeZone}（本机时区）`;
   mode('history');await refreshStatus();
   try{const result=await get('snapshots');$('snapshotSelect').replaceChildren(...result.items.map(s=>new Option(`${s.readonly?'历史':'当前'} · ${s.title}${s.at?' · '+date(new Date(s.at).valueOf()):''}`,s.id)));}catch(e){message('地图快照目录读取失败：'+e.message);}
-  setInterval(refreshStatus,10000);
+  setInterval(()=>{if(window.SpacePanels.active('history','plan'))refreshStatus();},10000);
 }
-init();
+let initialized=false;
+window.SpacePanels.on('history','plan',()=>{
+  if(!initialized){initialized=true;init();}
+  const next=window.SpacePanels.current()==='plan'?'environment':'history';
+  if(S.mode!==next)mode(next);
+});
+window.addEventListener('space-view',()=>{if(!window.SpacePanels.active('history','plan')){pause();queryAbort?.abort();photoAbort?.abort();albumAbort?.abort();}});

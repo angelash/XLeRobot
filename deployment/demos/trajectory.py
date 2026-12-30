@@ -11,7 +11,6 @@ from pathlib import Path
 import numpy as np
 
 from .dataset import verified
-from .recording import NAMES
 
 
 def compare(folder, acceleration, jerk):
@@ -20,13 +19,13 @@ def compare(folder, acceleration, jerk):
     if not all(math.isfinite(v) and v > 0 for v in (acceleration, jerk)):
         raise ValueError("请输入正的仿真假设加速度及加加速度")
     info, rows, _ = verified(folder.resolve())
-    dof = len(NAMES)
+    dof = len(info["joint_names"])
     period = 1 / info["fps"]
     otg = Ruckig(dof, period)
     request = InputParameter(dof)
     output = OutputParameter(dof)
     request.current_position = rows[0]["state"]
-    request.max_velocity = [512.0, 512.0, 512.0, 512.0, 512.0, 400.0] * 2
+    request.max_velocity = [512.0, 512.0, 512.0, 512.0, 512.0, 400.0] * (dof // 6)
     request.max_acceleration = [acceleration] * dof
     request.max_jerk = [jerk] * dof
     positions, velocities, elapsed = [], [], []
@@ -48,7 +47,7 @@ def compare(folder, acceleration, jerk):
         "experiment": "trajectory",
         "id": info["id"],
         "frames": len(rows),
-        "joint_names": NAMES,
+        "joint_names": info["joint_names"],
         "assumed_acceleration_raw_s2": acceleration,
         "assumed_jerk_raw_s3": jerk,
         "max_original_step_raw": float(np.abs(np.diff(observed, axis=0)).max()),

@@ -11,7 +11,7 @@ from fabrication.assembly.debug_console.camera_snapshot import CameraSnapshots, 
 from fabrication.assembly.debug_console.control_settings import ControllerSettings
 
 
-def synthetic(root, *, fail_at=None, swap_at=None, count=20, offset=0):
+def synthetic(root, *, fail_at=None, swap_at=None, count=20, offset=0, purpose="dual", isolate_right=False):
     timestamp = [100.0]
     images = CameraSnapshots(lambda: timestamp[0])
     runtime = SimpleNamespace(
@@ -31,7 +31,7 @@ def synthetic(root, *, fail_at=None, swap_at=None, count=20, offset=0):
             "max": 3300,
             "homing_raw": 0,
             "mode": 0,
-            "torque": 1,
+            "torque": int(not isolate_right or p != runtime.arm_ports()["right"]),
             "status": 0,
             "id": j,
             "position": 2010 + offset + j + runtime.scan_sequence,
@@ -42,7 +42,7 @@ def synthetic(root, *, fail_at=None, swap_at=None, count=20, offset=0):
         for j in range(1, 7)
     }
     recorder = recording.Recorder(root, images, lambda: timestamp[0])
-    identifier = recorder.start("抽样抓放", 30)["id"]
+    identifier = recorder.start("抽样抓放", 30, purpose=purpose)["id"]
     take = recorder.take
     for i in range(count):
         timestamp[0] = 100.0 + i / 15
@@ -58,7 +58,7 @@ def synthetic(root, *, fail_at=None, swap_at=None, count=20, offset=0):
                 images.frames[camera] = Frame(stream.getvalue(), 0.0, i, timestamp[0] - 0.012)
                 images.published[camera] = i + 1
         recorder.event("input", seq=i)
-        recorder.event("goal_written", joint=2, goal=2014 + i + offset, port="COM3")
+        recorder.event("goal_written", joint=2, goal=2014 + i + offset, port=runtime.arm_ports()["left"])
         recorder.sample(runtime, timestamp[0] - 0.01)
         if take.done.is_set():
             break
@@ -128,3 +128,53 @@ def test_capture_queue_overflow_does_not_block_the_controller(tmp_path):
     assert take.done.is_set() and take.dropped == 1
     take.write()
     assert dataset.read_episode(take.folder)["status"] == "interrupted"
+
+
+def test_purpose_is_fixed_before_capture_and_quality_has_separate_axes(tmp_path):
+    dual = synthetic(tmp_path, isolate_right=True)
+    report = label(dual)["quality"]
+    assert report["timing_ok"] and not report["paired"]
+    assert report["channel_issues"]["right_2 · 已卸力"] == 20
+    left = synthetic(tmp_path, isolate_right=True, purpose="left")
+    assert label(left)["quality"]["usable_for_training"]
+    info, rows, _ = dataset.verified(left)
+    assert info["joint_names"] == recording.NAMES[:6]
+    assert len(rows[0]["action"]) == len(rows[0]["state"]) == 6
+    assert rows[0]["excluded_right"][0]["torque"] == 0
+    diagnostic = synthetic(tmp_path, purpose="diagnostic")
+    assert not label(diagnostic)["quality"]["usable_for_training"]
+    with pytest.raises(ValueError):
+        dataset.verified(diagnostic)
+
+
+def test_cursor_old_library_event_readback_and_review_conflict(tmp_path):
+    import json
+    folder = synthetic(tmp_path)
+    raw = json.loads((folder / "episode.json").read_text(encoding="utf8"))
+    for i in range(103):
+        other = tmp_path / f"{i:032x}"
+        other.mkdir()
+        old = dict(raw, id=other.name, task=f"历史 {i}")
+        old.pop("purpose")
+        recording.save_json(other / "episode.json", old)
+    app = FastAPI()
+    integration.install(app, tmp_path, "unused", None)
+    client = TestClient(app)
+    base = "/api/platform/demos"
+    page = client.get(base + "/episodes").json()
+    assert page["matched"] == 104 and len(page["items"]) == 100
+    tail = client.get(base + "/episodes", params={"cursor": page["next_cursor"]}).json()
+    assert len({it["id"] for it in page["items"] + tail["items"]}) == 104
+    assert client.get(base + "/episodes", params={"search": "历史 102"}).json()["matched"] == 1
+    url = base + "/" + folder.name
+    assert client.get(url + "/events").json()["markers"][0]["tick"] == 1
+    review = dict(scene="s", source="operator", stage="release", evidence="ok",
+                  outcome="success", split="test", expected_review="")
+    assert client.post(url + "/review", json=review).status_code == 200
+    assert client.post(url + "/review", json=review).status_code == 409
+    assert client.get(url + "/frames/19").json()["tick"] == 19
+    (folder / "frames.jsonl").write_bytes(b'{"tick":0}\n')
+    assert client.get(url + "/frames/19").status_code == 404
+    assert client.get(url + "/events").status_code == 409
+    (tmp_path / ".studio-library.sqlite3").write_bytes(b"damaged")
+    assert client.get(base + "/episodes?refresh=true").json()["matched"] == 104

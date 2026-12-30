@@ -78,6 +78,7 @@ class WebTeleop:
     def snapshot(self):
         # Session tokens are deliberately absent from shared/polled status.
         result = {'active': self.active, 'seq': self.seq, 'lease_ms': int(LEASE_S * 1000),
+                  'request_receipts': True,
                   'actions': sorted(self.actions), 'arm': self.arm, 'reason': self.reason,
                   'blocked': dict(self.blocked), 'scale': self.scale, 'mode': self.mode,
                   'lock_wait_ms': self.lock_wait_ms, 'last_stop': self.stop_timing}

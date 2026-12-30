@@ -1,7 +1,9 @@
 """Exact browser command routes installed into the existing controller app."""
+from collections import OrderedDict
+from threading import Lock
 from typing import Annotated, Literal, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from .vr_actions import MAX_SCALE
 
@@ -10,11 +12,16 @@ class Start(BaseModel):
     model_config = ConfigDict(extra='forbid')
     confirmed: bool = False
     mode: Literal['keys', 'vr'] = 'keys'
+    request_id: Optional[str] = Field(default=None, pattern='^[a-f0-9]{32}$')
 
 
 class Ref(BaseModel):
     model_config = ConfigDict(extra='forbid')
     session_id: str = Field(min_length=32, max_length=32)
+
+
+class Stop(Ref):
+    request_id: Optional[str] = Field(default=None, pattern='^[a-f0-9]{32}$')
 
 
 class Input(Ref):
@@ -79,6 +86,35 @@ class VRInput(Ref):
 
 
 def install(app, runtime):
+    receipts = OrderedDict()
+    receipt_lock = Lock()
+
+    def once(request_id, operation, invoke):
+        # Older clients still supply only the session credential. A receipt
+        # never contains that credential and can never start or resume a session.
+        if request_id is None:
+            return invoke()
+        with receipt_lock:
+            if request_id in receipts:
+                raise HTTPException(409, '请求已受理，请查询回执')
+            if len(receipts) >= 256:
+                completed = next((key for key, value in receipts.items() if value['phase'] != 'pending'), None)
+                if completed is None:
+                    raise HTTPException(503, '控制端仍在处理请求')
+                del receipts[completed]
+            receipts[request_id] = {'operation': operation, 'phase': 'pending'}
+        phase = 'unconfirmed'
+        try:
+            result = invoke()
+            phase = 'acknowledged'
+            return result
+        except ValueError:
+            phase = 'rejected'
+            raise
+        finally:
+            with receipt_lock:
+                receipts[request_id]['phase'] = phase
+
     def channel():
         r = runtime()
         from .original_runtime import PreviewRuntime
@@ -90,6 +126,11 @@ def install(app, runtime):
     def status():
         return channel().snapshot()
 
+    @app.get('/api/web/receipt')
+    def receipt(request_id: str = Query(pattern='^[a-f0-9]{32}$')):
+        with receipt_lock:
+            return dict(receipts.get(request_id, {'phase': 'unknown'}))
+
     @app.get('/api/web/vr-readiness')
     def vr_readiness():
         try:
@@ -100,7 +141,7 @@ def install(app, runtime):
     @app.post('/api/web/start')
     def start(payload: Start):
         try:
-            return channel().start(payload.confirmed, payload.mode)
+            return once(payload.request_id, 'start', lambda: channel().start(payload.confirmed, payload.mode))
         except (ValueError, RuntimeError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -121,8 +162,8 @@ def install(app, runtime):
             raise HTTPException(409, str(exc)) from exc
 
     @app.post('/api/web/stop')
-    def stop(payload: Ref):
+    def stop(payload: Stop):
         try:
-            return channel().stop(session_id=payload.session_id)
+            return once(payload.request_id, 'stop', lambda: channel().stop(session_id=payload.session_id))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc

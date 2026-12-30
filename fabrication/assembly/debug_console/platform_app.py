@@ -26,6 +26,7 @@ from starlette.background import BackgroundTask
 from .platform_catalog import REPO,GUIDES,CAPABILITIES,SOURCES,MEDIA,catalog
 from .upstream_teleop import UpstreamTeleop,JOINTS
 from . import access_token
+from .studio_archive import install_archive
 
 ROOT=Path(__file__).resolve().parent
 STATIC=ROOT/'platform_static'
@@ -135,6 +136,24 @@ class Workbench:
         self.root=Path(root);self.provider=provider;self.client=None
         self.recording=None;self.record_task=None;self.record_lock=asyncio.Lock()
         self.sandbox=UpstreamTeleop();self.environment=None;self.recording_error=None
+        self.pending_snapshot = None
+
+    async def compact(self):
+        if self.provider:
+            return await self.provider()
+        if self.pending_snapshot is None or self.pending_snapshot.done():
+            self.pending_snapshot = asyncio.create_task(self._snapshot())
+        return await asyncio.shield(self.pending_snapshot)
+
+    async def _snapshot(self):
+        try:
+            response = await self.client.get(UPSTREAM + '/api/studio/snapshot', timeout=2.5)
+            if response.status_code == 404:
+                return await self.status()
+            response.raise_for_status()
+            return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(503, '控制服务未连接') from exc
 
     async def status(self):
         if self.provider:return await self.provider()
@@ -414,13 +433,56 @@ def vr_certificate():
 @app.get('/api/platform/catalog')
 def get_catalog():return catalog()
 
+install_archive(app, REPO)
+
+
+def current_job():
+    """Follow the owning task, not the currently displayed page."""
+    if app.state.grasp.op or app.state.grasp.executor.active:
+        return {'kind': 'grasp', 'reason': app.state.grasp.op or '执行中'}
+    for kind, operation in [('calibration', app.state.fieldmap_turn_calibration),
+                            ('autonomy', app.state.fieldmap_autonomy), ('scan', app.state.local_scan)]:
+        if operation.starting or operation.task and not operation.task.done():
+            return {'kind': kind, 'reason': operation.state.get('note') or operation.state.get('phase')}
+    state = app.state.fieldmap_autonomy.state
+    return {'kind': None, 'reason': state.get('hard_hold') or state.get('note')}
+
+
+@app.get('/api/platform/stop-evidence')
+async def stop_evidence():
+    """Collect distinct owner samples, without sending commands or changing any stop latch."""
+    from deployment.grasp.recovery import hardware_readiness, parked_wheels, wheel_observation
+    rows = []
+    deadline = time.monotonic() + 2.5
+    while True:
+        state = await service.compact()
+        row = wheel_observation(state)
+        if row['at'] is None or state.get('preview_only'):
+            return {'wheels_verified': False, 'reason': '缺少实机遥测'}
+        if not rows or row['at'] > rows[-1]['at']:
+            rows.append(row)
+        if (len(rows) >= 3 and rows[-1]['at'] - rows[0]['at'] >= .6) or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(.16)
+    health = hardware_readiness(state, parked_history=rows)
+    return {'wheels_verified': bool(health['telemetry_ready'] and parked_wheels(rows, time.time())),
+            'samples': len(rows), 'sample_at': state.get('updated_at'), 'issues': health['issues'],
+            'controller': state.get('controller', {}).get('controller'),
+            'web_active': state.get('web_control', {}).get('active'), 'job': current_job()['kind']}
+
+
 @app.get('/api/platform/status')
-async def status():
-    try:state=await service.status();connected=True;error=None
+async def status(compact: bool = False):
+    try:state=await (service.compact() if compact else service.status());connected=True;error=None
     except HTTPException as exc:state={};connected=False;error=exc.detail
-    return {'upstream_connected':connected,'upstream_url':UPSTREAM,'upstream_error':error,'runtime':state,
-            'recording':service.recording,'recording_error':service.recording_error,'counts':{k:len(service.list_items(k)) for k in ['recordings','poses','experiments']},
-            'version':'1.0-studio','server_time':stamp(),'environment':service.environment or available_environments()}
+    result={'upstream_connected':connected,'upstream_url':UPSTREAM,'upstream_error':error,'runtime':state,
+            'recording':service.recording,'recording_error':service.recording_error,
+            'version':'2.0-studio','server_time':stamp(),'job':current_job(),'demo':state.get('demo')}
+    if not compact:
+        result['counts'] = await asyncio.to_thread(
+            lambda: {k: len(service.list_items(k)) for k in ('recordings','poses','experiments')})
+        result['environment'] = service.environment or available_environments()
+    return result
 
 @app.get('/api/platform/sources/{id}')
 def source(id:str):
@@ -544,6 +606,7 @@ async def camera_live(camera:int):
 # A fixed route allowlist prevents the gateway becoming a generic HTTP proxy.
 PROXY_GET={'original/status','status','events','log/download','owner-health'}
 PROXY_GET.add('web/status')
+PROXY_GET.add('web/receipt')
 PROXY_GET.add('web/vr-readiness')
 PROXY_POST={'original/start','original/pause','controller/start','controller/stop','controller/resume','controller/heartbeat','controller/select','controller/settings','control-settings','torque','calibration/read','hardware/prepare','limit-test/start','limit-test/stop','limit-test/upright','manual-pose'}
 PROXY_POST.update(('web/start','web/input','web/vr-input','web/stop'))

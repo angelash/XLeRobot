@@ -3,3 +3,9 @@
 :root{--bg:#f5f7ef;--panel:#fff;--ink:#213426;--line:#dce4d3;--muted:#819174;--green:#547e38}
 body{font-family:"Segoe UI","Microsoft YaHei",sans-serif!important}
 body{background:#f5f7ef!important;color:#213426!important}.desk{max-width:none!important;padding:22px!important}.masthead,.studio-link{display:none!important}.session-dock{top:0!important;box-shadow:none!important;border-radius:8px!important}h2{font-size:19px!important}button{border-radius:5px!important}.primary{background:#294c34!important}.pad-panel,.target-panel,.map-detail,.hardware-section,.mapping-section,.log-section{border-radius:8px!important}.original-workspace{gap:16px!important}footer{display:none!important}
+
+.desk .session-dock button.primary{color:#fff!important;background:#497542!important}
+.desk .session-dock button:disabled{opacity:.72}
+.desk .optional-info{background:white;border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.desk .optional-info summary{cursor:pointer;font-size:15px;min-height:38px;padding-top:8px}
+@media(max-width:650px){.desk{padding:6px!important}.session-dock .session-actions button{min-height:44px}}

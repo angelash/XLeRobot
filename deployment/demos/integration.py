@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from .dataset import read_episode, read_image, review_episode, statistics
-from .recording import CAMERAS, episode_dir
+from .dataset import read_image
+from .library import Library
+from .recording import CAMERAS
 
 
 class Start(BaseModel):
     task: str = Field(min_length=1, max_length=120)
     seconds: int = Field(ge=1, le=600, default=60)
     fps: int = Field(ge=1, le=30, default=15)
+    purpose: str = Field(default="dual", pattern="^(dual|left|diagnostic)$")
 
 
 class Review(BaseModel):
@@ -28,11 +29,13 @@ class Review(BaseModel):
     scene: str = Field(max_length=80)
     split: str
     prediction: str = "unknown"
+    expected_review: str | None = None
 
 
 def install(app, root, upstream, service):
     root = Path(root)
     router = APIRouter(prefix="/api/platform/demos")
+    library = Library(root)
     app.state.demo_task = None
     app.state.recorder_lock = asyncio.Lock()
 
@@ -60,6 +63,7 @@ def install(app, root, upstream, service):
             except HTTPException:
                 return
             if status.get("id") != identifier:
+                await asyncio.to_thread(library.invalidate)
                 return
 
     def subscribe(identifier):
@@ -84,46 +88,41 @@ def install(app, root, upstream, service):
 
     @router.post("/{identifier}/stop")
     async def stop(identifier: str):
-        return await controller("stop", {"id": identifier})
+        result = await controller("stop", {"id": identifier})
+        await asyncio.to_thread(library.invalidate)
+        return result
 
     @router.get("/episodes")
-    def episodes():
-        items = []
-        for directory in root.glob("*/episode.json"):
-            try:
-                folder = episode_dir(root, directory.parent.name)
-                info = read_episode(folder)
-                if info["status"] == "recording":
-                    continue
-                items.append(info)
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-        items.sort(key=lambda item: item["created"], reverse=True)
-        return {"items": items[:100], "statistics": statistics(items)}
+    def episodes(cursor: str | None = None, limit: int = Query(100, ge=1, le=100),
+                 search: str = Query("", max_length=120), outcome: str = "", refresh: bool = False):
+        try:
+            return library.page(cursor, limit, search, outcome, refresh)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @router.post("/{identifier}/review")
     def review(identifier: str, payload: Review):
         try:
-            return review_episode(episode_dir(root, identifier), **payload.model_dump())
+            return library.review(identifier, payload.model_dump(exclude={"expected_review"}), payload.expected_review)
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, "无法复核此段" if isinstance(exc, OSError) else str(exc)) from exc
 
     def sample(identifier, index):
-        if not 0 <= index < 18000:
-            raise HTTPException(404, "样本序号无效")
         try:
-            folder = episode_dir(root, identifier)
-            with (folder / "frames.jsonl").open(encoding="utf8") as stream:
-                for i, line in enumerate(stream):
-                    if i == index:
-                        return folder, json.loads(line)
+            return library.sample(identifier, index)
         except (ValueError, OSError):
-            pass
-        raise HTTPException(404, "样本不存在")
+            raise HTTPException(404, "样本不存在或已损坏") from None
 
     @router.get("/{identifier}/frames/{index}")
     def frame(identifier: str, index: int):
         return sample(identifier, index)[1]
+
+    @router.get("/{identifier}/events")
+    def timeline(identifier: str):
+        try:
+            return library.timeline(identifier)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(409, "记录缺少可校验的事件或样本") from exc
 
     @router.get("/{identifier}/frames/{index}/{camera}.jpg")
     def image(identifier: str, index: int, camera: int):

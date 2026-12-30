@@ -32,14 +32,24 @@ function render(s){
     ${fact('闸门状态',g.present&&g.valid&&g.metric&&g.head_pose_ok&&g.age_ms<=g.max_age_ms?'可放行（仍需净空足够）':'阻断',g.present&&g.valid&&g.age_ms<=g.max_age_ms?'ok':'bad')}${fact('累计拦截',g.blocks??0)}</dl>`;
   $('floor').textContent=s.floor_model?.ready?`地面模型已就绪（${s.floor_model.samples}个像素样本）`:'尚未学习地面外观';
   $('start').disabled=busy||s.running;$('stop').disabled=busy||!s.running;$('learn').disabled=busy||!s.running;
-  if(s.running&&!streaming){$('live').src='/perception/stream.mjpg';streaming=true;$('caption').textContent='绿色为判定地面，红线为障碍接地点，黄线为车宽走廊，橙线为当前净空。';}
+  if(panelActive()&&s.running&&!streaming){$('live').src='/perception/stream.mjpg';streaming=true;$('caption').textContent='绿色为判定地面，红线为障碍接地点，黄线为车宽走廊，橙线为当前净空。';}
   if(!s.running&&streaming){$('live').removeAttribute('src');streaming=false;}
 }
-async function refresh(){try{render(await request('/status'));}catch(e){$('state').textContent='连接失败';$('state').className='pill bad';}}
+async function refresh(){if(!panelActive())return;try{const value=await request('/status');if(panelActive())render(value);}catch(e){$('state').textContent='连接失败';$('state').className='pill bad';}}
 async function act(button,path,body){if(busy)return;busy=true;button.disabled=true;notice('');
   try{await request(path,body||{});}catch(e){notice(e.name==='AbortError'?'请求超时，请刷新确认状态':e.message);}finally{busy=false;refresh();}}
 $('start').addEventListener('click',e=>act(e.currentTarget,'/start'));
 $('stop').addEventListener('click',e=>act(e.currentTarget,'/stop'));
 $('learn').addEventListener('click',e=>act(e.currentTarget,'/learn-floor',{confirmed:$('confirm').checked}));
 $('reset').addEventListener('click',e=>{if(confirm('确认清空已学习的地面外观？'))act(e.currentTarget,'/reset-floor',{confirmed:true});});
-refresh();setInterval(refresh,600);
+refresh();setInterval(()=>{if(panelActive())refresh();},600);
+
+function panelActive(){return !document.hidden&&!globalThis.frameElement?.closest('[hidden]');}
+function syncPanel(){
+  if(panelActive()){refresh();return;}
+  if(streaming){$('live').removeAttribute('src');streaming=false;}
+}
+globalThis.addEventListener?.('message',e=>{
+  if(e.origin===location.origin&&e.source===window.parent&&e.data?.type==='studio-page')syncPanel();
+});
+document.addEventListener?.('visibilitychange',syncPanel);

@@ -6,7 +6,7 @@ window.TeleopCameras = (() => {
     {id:'right',name:'右腕',camera:1},{id:'android',name:'手机主摄'},{id:'iphone',name:'iPhone'}];
   let visible = true, saved = {}, phoneState = null, phoneBusy = false, phoneChange = false, desiredLens = '0';
   try {saved = JSON.parse(localStorage.getItem(storageKey)) || {};} catch {}
-  const views = sources.map(s => ({...s,open:typeof saved[s.id]==='boolean'?saved[s.id]:s.id!=='iphone',
+  const views = sources.map(s => ({...s,open:typeof saved[s.id]==='boolean'?saved[s.id]:s.camera!==undefined,
     busy:false,version:0,url:null,key:null,expires:0,abort:null,capturedAt:0,waiting:''}));
   let releaseInput = () => {};
 

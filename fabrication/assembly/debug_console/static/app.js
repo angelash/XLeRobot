@@ -149,14 +149,14 @@ function renderEvents(){
  const opened=new Set([...$('diagnostic-log').querySelectorAll('details[open]')].map(d=>d.dataset.seq));
  html('diagnostic-log',shown.map(e=>`<li class="event-${esc(e.kind)}"><time>${timeText(e.time)}</time><span class="event-kind">${esc(kindLabels[e.kind]||e.kind)}</span><span>${esc(e.message)}</span><details data-seq="${e.seq}" ${opened.has(String(e.seq))?'open':''}><summary>原始字段</summary><code>${esc(JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k])=>!['time','seq','kind','message'].includes(k))),null,2))}</code></details></li>`).join(''));
 }
-async function refresh(){if(refreshing)return;refreshing=true;
- try{render(await api('/api/status'));lastStatusAt=Date.now();const result=await api('/api/events?after='+lastSeq);if(result.last_seq<lastSeq){lastSeq=0;events.length=0;previousUiButtons=null;}
+async function refresh(){if(refreshing||!panelVisible())return;refreshing=true;
+ try{render(await api('/api/status'));lastStatusAt=Date.now();if(!panelVisible())return;const result=await api('/api/events?after='+lastSeq);if(result.last_seq<lastSeq){lastSeq=0;events.length=0;previousUiButtons=null;}
  consumeInput(result.events,lastSeq>0);renderMapping(latestStatus);
  for(const e of result.events){events.unshift(e);lastSeq=Math.max(lastSeq,e.seq);}events.length=Math.min(events.length,120);renderEvents();
  }catch(e){lastStatusAt=0;$('start-controller').disabled=true;$('resume-controller').disabled=true;$('controller-message').textContent='连接异常：'+e.message;$('session-notice').hidden=false;$('session-notice').className='notice error';$('session-notice').textContent='无法读取实时状态，画面可能过期；动作通道会暂停，恢复后需手动确认。';}
  finally{refreshing=false;}}
 async function command(path,payload={}){localNotice=null;commandBusy=true;$('controller-message').textContent='正在处理…';
- try{const out=await api(path,payload);$('controller-message').textContent=out.message||'已处理';}
+ try{const out=await api(path,payload);trackSession(path);$('controller-message').textContent=out.message||'已处理';}
  catch(e){$('controller-message').textContent='未执行：'+e.message;}
  finally{commandBusy=false;await refresh();}}
 $('start-controller').onclick=()=>command('/api/controller/start',{confirmed:$('wheels-lifted').checked&&$('map-confirmed').checked});
@@ -174,4 +174,20 @@ for(const [id,enabled,scope]of[['torque-all-on',true,'all'],['torque-all-off',fa
 $('apply-settings').onclick=()=>command('/api/controller/settings',{step_raw:Number($('step-setting').value),speed_raw:Number($('speed-setting').value)});
 document.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{$('step-setting').value=b.dataset.preset;command('/api/controller/settings',{step_raw:Number(b.dataset.preset),speed_raw:Number($('speed-setting').value)});});
 $('read-calibration').onclick=()=>command('/api/calibration/read');$('log-filter').onchange=renderEvents;
-setInterval(refresh,300);setInterval(()=>{if(!document.hidden&&lastStatusAt&&Date.now()-lastStatusAt<2000)api('/api/controller/heartbeat',{}).catch(()=>{});},700);refresh();
+let beganHere = false;
+function panelVisible() {
+  return !document.hidden && !globalThis.frameElement?.closest('[hidden]');
+}
+function trackSession(path) {
+  if (path==='/api/controller/start' || path==='/api/controller/resume') beganHere=true;
+  if (path==='/api/controller/stop') beganHere=false;
+}
+setInterval(refresh,300);
+setInterval(()=>{
+  const controller = latestStatus?.control_profile==='diagnostic' && latestStatus?.controller;
+  if (!controller || controller.controller!=='online') beganHere=false;
+  if (beganHere && !controller.paused && panelVisible() && lastStatusAt && Date.now()-lastStatusAt<2000) {
+    api('/api/controller/heartbeat',{}).catch(()=>{});
+  }
+},700);
+refresh();

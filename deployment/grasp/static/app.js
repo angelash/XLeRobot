@@ -25,6 +25,10 @@ function render(s){
   $('state').className='pill '+(running?'warn':t.active&&t.ok?'ok':t.active?'bad':'');
   const cams=(s.cameras||[]).map(c=>`${c.camera}号 ${c.mode==='stream'?'独占':c.mode==='shared'?'共享':'关'}${c.age_ms!=null?' '+c.age_ms+'ms':''}${c.error?' · '+esc(c.error):''}`).join('；');
   const r=s.last_result;
+  const stage=running?2:!s.cameras_on?0:r&&!t.active?3:t.active&&t.ok?2:1;
+  document.querySelectorAll?.('#grasp-flow li').forEach((el,i)=>{
+    if(i===stage)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current');
+  });
   $('facts').innerHTML=fact('相机',cams||'—')+
     fact('跟踪',t.active?`得分 ${t.score} · 框 ${esc(JSON.stringify(t.bbox))}`:'未选目标',t.active&&t.ok?'ok':t.active?'bad':'')+
     fact('跟踪耗时',s.tracking_ms_median!=null?`中位 ${s.tracking_ms_median}ms`:'—')+
@@ -39,12 +43,13 @@ function render(s){
   $('survey').disabled=busy||running||!s.cameras_on;$('run').disabled=busy||running||!(t.active&&t.ok);
   $('propose').disabled=busy||running||!s.cameras_on;$('use-proposal').disabled=busy||running||!proposal;$('clear').disabled=busy||running;
   $('locate').disabled=busy||running||!s.cameras_on;$('reposition').disabled=busy||running||!s.cameras_on;
-  if(s.cameras_on&&!streaming){$('live').src='/grasp/stream.mjpg';streaming=true;}
+  if(panelActive()&&s.cameras_on&&!streaming){$('live').src='/grasp/stream.mjpg';streaming=true;}
   if(!s.cameras_on&&streaming){$('live').removeAttribute('src');streaming=false;}
 }
-async function refresh(){try{render(await request('/status'));}catch(e){$('state').textContent='连接失败';$('state').className='pill bad';}}
+async function refresh(){if(!panelActive())return;try{const value=await request('/status');if(panelActive())render(value);}catch(e){$('state').textContent='连接失败';$('state').className='pill bad';}}
 let lastRuns='';
 async function loadRuns(){
+  if(!panelActive())return;
   const list=$('runs');
   try {
     const runs=await request('/runs');
@@ -107,3 +112,13 @@ $('reposition').addEventListener('click',e=>act(e.currentTarget,'/reposition',{c
 $('stop').addEventListener('click',async()=>{try{await request('/stop',{},4000);notice('已发送停止');}catch(e){notice('停止请求失败：'+e.message+'；请按手柄任意键');}refresh();});
 $('save-config').addEventListener('click',e=>{const changes={};for(const input of document.querySelectorAll('#config input'))changes[input.dataset.key]=Number(input.value);act(e.currentTarget,'/config',{changes});});
 refresh();loadRuns();setInterval(refresh,500);setInterval(loadRuns,5000);
+
+function panelActive(){return !document.hidden&&!globalThis.frameElement?.closest('[hidden]');}
+function syncPanel(){
+  if(panelActive()){refresh();return;}
+  if(streaming){$('live').removeAttribute('src');streaming=false;}
+}
+globalThis.addEventListener?.('message',e=>{
+  if(e.origin===location.origin&&e.source===window.parent&&e.data?.type==='studio-page')syncPanel();
+});
+document.addEventListener?.('visibilitychange',syncPanel);

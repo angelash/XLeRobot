@@ -18,6 +18,26 @@ def state():
             'original':UpstreamTeleop().snapshot(),'gamepad':{'connected':False},'ports':[]}
 
 
+def test_workspace_summary_does_not_scan_libraries_and_preview_cannot_prove_parking(client, monkeypatch):
+    def unexpected(_):
+        raise AssertionError("compact status enumerated a library")
+    monkeypatch.setattr(mod.service, 'list_items', unexpected)
+    response = client.get('/api/platform/status?compact=true').json()
+    assert response['version'] == '2.0-studio' and response['upstream_connected']
+    assert 'counts' not in response and 'environment' not in response
+    assert not client.get('/api/platform/stop-evidence').json()['wheels_verified']
+
+
+def test_review_catalog_only_serves_listed_sources(client):
+    docs = client.get('/api/platform/archive').json()['items']
+    assert docs and len({row['id'] for row in docs}) == len(docs)
+    assert all(item['path'].startswith(('docs/autonomy/', 'docs/journal/')) for item in docs)
+    item = next(row for row in docs if row['path'].endswith('SURROUND_ATLAS_20261111_ZH.md'))
+    result = client.get('/api/platform/archive/' + item['id']).json()
+    assert result['kind'] == 'md' and '全周环视' in result['content']
+    assert client.get('/api/platform/archive/not-a-document').status_code == 404
+
+
 @pytest.fixture
 def client(tmp_path,monkeypatch):
     from deployment.fieldmap.history import History

@@ -31,7 +31,10 @@ function drawEnvironment(svg){
   const outline=el('g',{'data-hatch':svg.id+'-hatch'});(data.features||[]).filter(f=>f.shape==='area').forEach(f=>drawFeature(outline,f));svg.append(outline);
   const objects=el('g',{'data-hatch':svg.id+'-hatch'});(data.features||[]).filter(f=>f.shape!=='area').sort((a,b)=>(a.y||0)-(b.y||0)).forEach(f=>drawFeature(objects,f));svg.append(objects);
   // Observation bearings are joint-derived; metric camera geometry is not implied.
-  const rayGroup=el('g',{'pointer-events':'none'});for(const o of data.observations||[]){if(o.camera!==0||o.bearing_deg===null||o.bearing_deg===undefined)continue;const a=o.bearing_deg*Math.PI/180;const p=pt([Math.sin(a)*260,-Math.cos(a)*260]),r=pt([Math.sin(a)*43,-Math.cos(a)*43]);rayGroup.append(el('line',{x1:r[0],y1:r[1],x2:p[0],y2:p[1],stroke:o.id===observation?'#d6f281':'#6b7f58','stroke-width':o.id===observation?1.8:.7,'stroke-dasharray':'4 5',opacity:o.id===observation?.9:.25}));}svg.append(rayGroup);
+  const rayGroup=el('g',{'pointer-events':'none'});const directions=new Set();for(const o of data.observations||[]){if(o.camera!==0||o.bearing_deg===null||o.bearing_deg===undefined)continue;const direction=Math.round(o.bearing_deg);
+    if(directions.has(direction)&&o.id!==observation)continue;
+    directions.add(direction);
+    const a=o.bearing_deg*Math.PI/180;const p=pt([Math.sin(a)*260,-Math.cos(a)*260]),r=pt([Math.sin(a)*43,-Math.cos(a)*43]);rayGroup.append(el('line',{x1:r[0],y1:r[1],x2:p[0],y2:p[1],stroke:o.id===observation?'#d6f281':'#6b7f58','stroke-width':o.id===observation?1.8:.7,'stroke-dasharray':'4 5',opacity:o.id===observation?.9:.25}));}svg.append(rayGroup);
   const center=pt([0,0]);const robot=el('g',{transform:`translate(${center})`});robot.append(el('circle',{r:35*zoom,fill:'#293926',stroke:'#d6f281','stroke-width':1.3}),el('path',{d:`M0 ${-25*zoom}L${10*zoom} ${-8*zoom}H${-10*zoom}Z`,fill:'#d6f281',transform:`rotate(${data.robot_heading_deg_estimate||0})`}),el('rect',{x:-17*zoom,y:-4*zoom,width:34*zoom,height:24*zoom,rx:5,fill:'#adbf8b'}));svg.append(robot);svg.append(el('text',{x:center[0],y:center[1]+53*zoom,'text-anchor':'middle',class:'robot-label'},data.robot_label||'小九 · 初始位置'));
   [['左',[-315,0]],['右',[315,0]],['前方',[0,-285]],['后方',[0,210]]].forEach(([label,p])=>{const q=pt(p);svg.append(el('text',{x:q[0],y:q[1],'text-anchor':'middle',class:'direction-label'},label));});
 }
@@ -73,24 +76,46 @@ function drawContext(){
   text('contextPhotoName',o?.label||'无照片');text('contextPhotoTime',o?at(o.captured_at):'—');
   text('contextPhotoNote',o?.note||'点击区域或物品查看原识别依据；它与时间轴相机照片分别保留。');
   if(o)$('contextPhotoLink').href=imageURL(o.image);
-  const strip=$('contextObservationStrip');strip.replaceChildren();
-  for(const item of data.observations){
-    const b=node('button',`observation context-observation ${item.id===o?.id?'selected':''}`);
-    b.dataset.id=item.id;b.title=item.label;b.setAttribute('aria-label',item.label);b.setAttribute('aria-pressed',String(item.id===o?.id));
-    const image=node('img');image.src=imageURL(item.image);image.alt='';image.loading='lazy';
-    b.append(image,node('span','',item.short_label||item.label));b.addEventListener('click',()=>selectObservation(item.id));strip.append(b);
+  observationPage($('contextObservationStrip'),o?.id,true);
+}
+function observationPage(strip,id,context=false){
+  if(!data)return;
+  const all=data.observations;
+  const pageSize=24;
+  const pos=Math.max(0,all.findIndex(item=>item.id===id));
+  const start=pos-pos%pageSize;
+  strip.replaceChildren();
+  if(all.length>pageSize){
+    const pager=node('select','photo-pages');
+    pager.setAttribute('aria-label','选择照片范围');
+    for(let i=0;i<all.length;i+=pageSize){
+      pager.add(new Option(`${i+1}–${Math.min(i+pageSize,all.length)} / ${all.length}`,i,false,i===start));
+    }
+    pager.onchange=()=>selectObservation(all[Number(pager.value)].id);
+    strip.append(pager);
+  }
+  for(const item of all.slice(start,start+pageSize)){
+    const b=node('button',context?'observation context-observation':'observation');
+    b.classList.toggle('selected',item.id===id);
+    b.dataset.id=item.id;b.title=item.label;b.setAttribute('aria-label',item.label);
+    b.setAttribute('aria-pressed',String(item.id===id));
+    const image=node('img');image.loading='lazy';image.src=imageURL(item.image);image.alt='';
+    b.append(image,node('span','',item.short_label||item.label));
+    b.addEventListener('click',()=>selectObservation(item.id));strip.append(b);
   }
 }
 function photoFeature(){return data.features.find(f=>f.id===selected&&f.evidence?.some(e=>e.observation===observation))||data.features.find(f=>f.evidence?.some(e=>e.observation===observation));}
-function selectObservation(id){observation=id;selected=photoFeature()?.id;reviewDirty=false;drawPhoto();drawMap();drawList();drawDetail();}
-function drawStrip(){if(extension.strip?.())return;const strip=$('observationStrip');strip.replaceChildren();for(const o of data.observations){const b=node('button','observation');b.dataset.id=o.id;b.title=o.label;b.setAttribute('aria-label',o.label);const im=node('img');im.src=imageURL(o.image);im.alt='';im.loading='lazy';b.append(im,node('span','',o.short_label||o.label));b.addEventListener('click',()=>selectObservation(o.id));strip.append(b);}}
+function selectObservation(id){observation=id;selected=photoFeature()?.id;reviewDirty=false;drawStrip();drawPhoto();drawMap();drawList();drawDetail();}
+function drawStrip(){
+  if(!extension.strip?.())observationPage($('observationStrip'),observation);
+}
 function drawList(){const list=$('featureList');list.replaceChildren();let checked=0;const counts={blocked:0,candidate:0,unknown:0};data.features.forEach((f,i)=>{const k=kind(f);counts[k]++;const review=data.review.items[f.id];if(review?.confirmed)checked++;const b=node('button',`feature-row ${selected===f.id?'selected':''}`);b.dataset.id=f.id;const title=node('span','feature-name',f.name);title.append(node('small','',f.brief||f.description));const cl=node('span',`classification ${k}`);cl.append(node('i',`swatch ${k}`),document.createTextNode(labels[k]));b.append(node('span','feature-number',String(i+1).padStart(2,'0')),title,cl,node('span','confidence',f.confidence==='high'?'识别较明确':f.confidence==='medium'?'判断待确认':'缺少证据'),node('span','review-check',review?.confirmed?'已核':'↗'));b.addEventListener('click',()=>selectFeature(f.id));list.append(b);});for(const k of Object.keys(counts))text(k+'Count',counts[k]);text('featureTotal',`${data.features.length} 项`);text('reviewCount',`${checked} / ${data.features.length} 已复核`);}
-function selectFeature(id){selected=id;reviewDirty=false;const f=data.features.find(x=>x.id===id);const e=f?.evidence?.find(v=>v.observation===observation)||f?.evidence?.[0];if(e)observation=e.observation;drawMap();drawPhoto();drawList();drawDetail();}
+function selectFeature(id){selected=id;reviewDirty=false;const f=data.features.find(x=>x.id===id);const e=f?.evidence?.find(v=>v.observation===observation)||f?.evidence?.[0];if(e)observation=e.observation;drawStrip();drawMap();drawPhoto();drawList();drawDetail();}
 function drawDetail(){const f=data.features.find(v=>v.id===selected);$('reviewForm').hidden=!f||data.readonly;const facts=$('detailFacts');facts.replaceChildren();$('reviewAssessment').hidden=true;if(!f){text('detailTitle','这张照片暂无物品标记');text('detailDescription','可继续查看其他视角，或从地图选择物品核对。');text('saveMessage','');return;}const review=data.review.items[f.id];if(review){$('reviewAssessment').hidden=false;text('reviewAssessment',`已保存复核：${labels[review.kind]||review.kind} · ${review.confirmed?'已现场核对':'待核对'}${review.note?' · '+review.note:''}`);}text('detailTitle',f.name);text('detailDescription',f.description);[labels[kind(f)],f.confidence==='high'?'物体识别较明确':f.confidence==='medium'?'需现场确认':'未知区域','位置仅为示意',`${(f.evidence||[]).length} 处照片依据`].forEach(t=>facts.append(node('span','fact',t)));$('reviewKind').value=review?.kind||f.kind;$('reviewNote').value=review?.note||'';$('reviewConfirmed').checked=review?.confirmed||false;text('saveMessage',data.readonly?'历史快照只读 · 复核仍按原地图保存':review?'最近复核：'+at(review.at):'');}
 function render(){text('summary',data.summary||'观察结果等待复核。');text('surveyNumber',data.number||'01');text('mapLimit',data.map_limit||'示意地图尚未测量距离。可见地面不等于已经验证可通行。');text('dataSource',`最近补图 ${at(data.updated_at||data.created_at)} · ${data.method||'实际相机证据'}`);const details=$('scanDetails');details.replaceChildren();for(const t of data.scan?.notes||['扫描尚未开始。'])details.append(node('p','',t));if(!observation||!data.observations.some(o=>o.id===observation))observation=data.default_observation||data.observations[0]?.id;selected=photoFeature()?.id;drawStrip();drawMap();drawPhoto();drawList();drawDetail();}
 let loadVersion=0;
 async function load(snapshot='current'){const version=++loadVersion;try{const value=await request('/api/map?snapshot='+encodeURIComponent(snapshot));if(version!==loadVersion)return;data=value;observation=null;contextKey='';render();}catch(e){showNotice('地图读取失败：'+(e.name==='AbortError'?'连接超时':e.message));}}
-async function poll(){try{const s=await request('/api/status');text('liveBadge',s.online?'车载服务在线':'车载服务未响应');$('liveBadge').classList.toggle('error',!s.online);text('motors',`${s.motor_count||0} / 16`);$('motorDot').classList.toggle('ok',s.motor_count===16);text('wheels',s.wheels_stopped===true?'已停稳':s.wheel_drive_disabled?'驱动力已关闭':s.wheels_stopped===false?'运动或状态待确认':'无法确认');text('pad',s.gamepad?'已连接':'未连接 · 非必需');text('voltage',s.voltage?`${s.voltage[0].toFixed(1)}–${s.voltage[1].toFixed(1)} V`:'—');text('temperature',s.temperature_max===null||s.temperature_max===undefined?'—':`${s.temperature_max} °C`);text('statusTime',`遥测 ${at(s.sample_at||s.at)}`);if(s.error)showNotice('控制服务状态：'+s.error);else if(!saving)showNotice('');}catch(e){text('liveBadge','连接超时');$('liveBadge').classList.add('error');text('wheels','无法确认');showNotice('实时状态暂时不可用，当前显示的是此前保存的地图。');}finally{setTimeout(poll,3500);}}
+async function poll(){try{if(!window.SpacePanels.active())return;const s=await request('/api/status');text('liveBadge',s.online?'车载服务在线':'车载服务未响应');$('liveBadge').classList.toggle('error',!s.online);text('motors',`${s.motor_count||0} / 16`);$('motorDot').classList.toggle('ok',s.motor_count===16);text('wheels',s.wheels_stopped===true?'已停稳':s.wheel_drive_disabled?'驱动力已关闭':s.wheels_stopped===false?'运动或状态待确认':'无法确认');text('pad',s.gamepad?'已连接':'未连接 · 非必需');text('voltage',s.voltage?`${s.voltage[0].toFixed(1)}–${s.voltage[1].toFixed(1)} V`:'—');text('temperature',s.temperature_max===null||s.temperature_max===undefined?'—':`${s.temperature_max} °C`);text('statusTime',`遥测 ${at(s.sample_at||s.at)}`);if(s.error)showNotice('控制服务状态：'+s.error);else if(!saving)showNotice('');}catch(e){text('liveBadge','连接超时');$('liveBadge').classList.add('error');text('wheels','无法确认');showNotice('实时状态暂时不可用，当前显示的是此前保存的地图。');}finally{setTimeout(poll,3500);}}
 $('flatView').addEventListener('click',()=>{depth=false;$('flatView').setAttribute('aria-pressed','true');$('depthView').setAttribute('aria-pressed','false');if(data)drawMap();});$('depthView').addEventListener('click',()=>{depth=true;$('depthView').setAttribute('aria-pressed','true');$('flatView').setAttribute('aria-pressed','false');if(data)drawMap();});
 $('resetView').addEventListener('click',()=>{zoom=1;extension.reset?.();if(data)drawMap();});$('zoomIn').addEventListener('click',()=>{if(extension.scale?.(1.2))return;zoom=Math.min(1.7,zoom+.15);if(data)drawMap();});$('zoomOut').addEventListener('click',()=>{if(extension.scale?.(1/1.2))return;zoom=Math.max(.6,zoom-.15);if(data)drawMap();});
 document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{const k=b.dataset.filter;if(hidden.has(k))hidden.delete(k);else hidden.add(k);b.setAttribute('aria-pressed',String(!hidden.has(k)));if(data){drawMap();drawPhoto();}}));

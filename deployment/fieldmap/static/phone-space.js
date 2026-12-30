@@ -32,7 +32,7 @@ async function decodedImage(url){
 }
 function replaceImage(id,url){const im=$(id),old=im.dataset.objectUrl;im.src=url;im.dataset.objectUrl=url;im.hidden=false;if(old)URL.revokeObjectURL(old);}
 async function pollLive(){
-  if(document.hidden){setTimeout(pollLive,1000);return;}
+  if(!window.SpacePanels.active('cloud')){setTimeout(pollLive,1000);return;}
   let images=[];
   try{
     const status=await get(phone+'/status'),choice=$('phoneLiveDevice').value;
@@ -154,7 +154,7 @@ async function refresh(){
   finally{busy=false;$('phoneSpaceRefresh').disabled=false;}
 }
 async function motion(){
-  if(!document.hidden)try{const s=await get(base+'/exploration');write('phoneMotionState',!s.enabled?'探索已停止':s.phase==='guarded_stop'?'保护停车 · '+s.note:(s.supervisor_connected?'监督探索 · ':'监督未连接 · ')+s.note);}catch{write('phoneMotionState','探索状态未确认');}
+  if(window.SpacePanels.active('cloud'))try{const s=await get(base+'/exploration');write('phoneMotionState',!s.enabled?'探索已停止':s.phase==='guarded_stop'?'保护停车 · '+s.note:(s.supervisor_connected?'监督探索 · ':'监督未连接 · ')+s.note);}catch{write('phoneMotionState','探索状态未确认');}
   setTimeout(motion,3000);
 }
 $('phoneSpaceRefresh').addEventListener('click',()=>refresh());
@@ -166,6 +166,7 @@ $('phoneLiveDevice').addEventListener('change',()=>{++liveEpoch;lastLiveKey='';c
 $('phonePointSize').addEventListener('input',()=>space?.pointSize(Number($('phonePointSize').value)));
 let completedJob='';
 async function denseJob(){
+  if(!window.SpacePanels.active('cloud')){setTimeout(denseJob,3000);return;}
   try{const s=await get(phone+'/dense'),j=s.job,active=j&&['capturing','fusing'].includes(j.phase);$('phoneDenseBuild').disabled=!s.worker_ready||active;
     if(j){write('phoneDenseJob',j.phase==='capturing'?`采集中 · ${j.frames}/30帧；保持手机和车身静止`:j.phase==='fusing'?'正在融合实测深度，完成后新增一段表面':j.phase==='complete'?'新表面已保存，原始RGB-D和旧地图均保留':j.reason||'重建未完成');
       if(j.phase==='complete'&&completedJob!==j.id){completedJob=j.id;await refresh();$('phoneSpaceSource').value='dense:'+j.id;await loadSelection();}}
@@ -178,4 +179,5 @@ $('phoneDenseBuild').addEventListener('click',async()=>{
   try{const r=await fetch(phone+'/dense/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device:'iphone',fixed:true})});const j=await r.json();if(!r.ok)throw Error(j.detail||'未能开始采集');write('phoneDenseJob','采集已开始，保持手机、车身与场景静止');}
   catch(e){write('phoneDenseJob',e.message);$('phoneDenseBuild').disabled=false;}
 });
-refresh();pollLive();motion();denseJob();setInterval(()=>{if(!document.hidden)refresh();},15000);
+window.SpacePanels.on('cloud',refresh);
+pollLive();motion();denseJob();setInterval(()=>{if(window.SpacePanels.active('cloud'))refresh();},15000);

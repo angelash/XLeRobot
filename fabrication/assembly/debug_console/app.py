@@ -24,9 +24,15 @@ runtime = PreviewRuntime() if os.environ.get('XLEROBOT_PREVIEW_ONLY')=='1' else 
 @asynccontextmanager
 async def lifespan(app):
     runtime.start()
+    recovery = None
+    if not isinstance(runtime, PreviewRuntime):
+        recovery = asyncio.create_task(restore_observation())
     try:
         yield
     finally:
+        if recovery:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
         runtime.close()
         await asyncio.to_thread(demo_recorder.close)
 
@@ -92,19 +98,47 @@ async def operator_stream(request:Request):
 def original_index():
     return FileResponse(STATIC/'original.html')
 
+async def restore_observation():
+    """A clean start may reopen an existing torque-off observation exactly once."""
+    while not runtime.stop_event.is_set():
+        if runtime.owner_health().get('telemetry_fresh'):
+            await asyncio.to_thread(restore_checkpoint, runtime)
+            return
+        await asyncio.sleep(.25)
+
+
+def restore_checkpoint(owner):
+    with owner.io:
+        calibration = owner.manual_calibration
+        motors = [m for p in owner.report['ports'] for m in p['motors']]
+        if (len(motors) != 16 or any(m['torque'] for m in motors) or
+                owner.controller['controller'] != 'offline' or owner.manual_pose_active or
+                calibration.active or owner.limit_test.running or owner.agent.snapshot().get('running')):
+            return
+        try:
+            candidate = calibration.find_recoverable()
+            if candidate and not candidate.get('dismissed'):
+                owner.calibration_command('resume', {})
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            owner.log('error', '开机恢复标定观察失败：' + str(exc))
+
+
+@app.get('/api/studio/snapshot')
+def studio_snapshot():
+    """Read cached hardware samples only. Never scan the bus from a viewer."""
+    with runtime.io:
+        state = ControlRuntime.snapshot(runtime)
+        state.update(control_profile=runtime.control_profile, preview_only=isinstance(runtime, PreviewRuntime),
+                     control_settings=runtime.settings.snapshot(), web_control=runtime.web_control.snapshot(),
+                     original_readiness=runtime.readiness(),
+                     demo=demo_recorder.status())
+        return state
+
+
 @app.get('/api/original/status')
 def original_status():
-    # Status polling is not a hardware mutation. Resuming a previously verified
-    # torque-off checkpoint only reopens observation after a clean restart.
-    pending=None if isinstance(runtime,PreviewRuntime) else runtime.manual_calibration.recoverable
-    # A hand-posing release is not a request to reopen collection.
-    if pending and not pending.get('dismissed') and not runtime.manual_calibration.active and not getattr(runtime,'manual_pose_active',False):
-        try:
-            if runtime.controller['controller']=='offline' and not any(m['torque'] for p in runtime.report['ports'] for m in p['motors']):
-                runtime.calibration_command('resume',{})
-        except Exception:pass
     maps={'original_joint':JOINT_MAP,'original_preset':PRESET_MAP}
-    return {**runtime.snapshot(),'control_map':maps.get(runtime.control_profile,ORIGINAL_MAP),
+    return {**runtime.snapshot(),'demo':demo_recorder.status(),'control_map':maps.get(runtime.control_profile,ORIGINAL_MAP),
             'trial_control_map':JOINT_MAP,'preset_control_map':PRESET_MAP,'preview_only':isinstance(runtime,PreviewRuntime)}
 
 class OriginalStartCommand(BaseModel):
@@ -354,6 +388,7 @@ class DemoStart(BaseModel):
     task: str = Field(min_length=1, max_length=120)
     seconds: int = Field(default=60, ge=1, le=600)
     fps: int = Field(default=15, ge=1, le=30)
+    purpose: str = Field(default="dual", pattern="^(dual|left|diagnostic)$")
 
 
 class DemoStop(BaseModel):
@@ -370,7 +405,7 @@ def demo_start(payload: DemoStart):
     if isinstance(runtime, PreviewRuntime):
         raise HTTPException(409, '预览模式无法采集真实演示')
     try:
-        return demo_recorder.start(payload.task, payload.seconds, payload.fps)
+        return demo_recorder.start(payload.task, payload.seconds, payload.fps, payload.purpose)
     except (ValueError, OSError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

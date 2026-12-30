@@ -4,16 +4,27 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>快速抓取 · XLeRobot Studio</title><link rel="stylesheet" href="/grasp/assets/style.css">
   <script src="/grasp/assets/app.js" defer></script>
-</head>
+<style>
+  main .intro{margin:0 0 12px;padding:16px;gap:12px;border-radius:12px}
+  main .intro h1{font-size:20px;letter-spacing:0;margin:0}
+  main .intro .summary{font-size:13px;margin:4px 0 0}
+  main .controls{gap:8px}
+  main .controls button{min-height:44px;padding:6px 13px;font-size:14px}
+  @media(max-width:740px){main .intro .controls{display:flex;flex-wrap:wrap;align-items:center;width:100%} main .controls .buttons{flex:1;display:flex;gap:5px}main .controls button{padding:5px 8px;font-size:13px}main .intro .controls .pill{display:block;width:100%}}
+  #grasp-flow{display:flex;gap:6px;padding:0;list-style:none;font-size:14px}
+  #grasp-flow li{padding:10px;border-bottom:2px solid #54645e;color:#c3cfc7;flex:1;text-align:center}
+  #grasp-flow li[aria-current]{border-color:#d8f581;color:#d8f581;font-weight:700;background:#1c342a}
+  .card summary{cursor:pointer;padding:10px 0;font-size:16px}
+  </style></head>
 <body>
 <main>
   <section class="intro">
-    <div><p class="eyebrow">FAST GRASP / LEFT WRIST CAMERA</p><h1>框一次，剩下交给闭环<span class="accent">。</span></h1>
-      <p class="summary">左腕相机实时跟踪你框选的物体；肩水平按画面误差对准，夹爪近水平贴桌推进，按负载和画面判断接触、加压、只抬肩提起并核对是否夹住，再放回、松开、收回。全程不调用大模型，动作只经控制服务的受限会话执行。</p></div>
+    <div><h1>左腕抓放</h1><p class="summary">框选目标，核对开度、净空和侧视后再执行。</p></div>
     <div class="controls"><span id="state" class="pill">读取中</span>
       <div class="buttons"><button id="cam-start">开启相机</button><button id="cam-stop" class="quiet">关闭相机</button></div>
       <button id="stop" class="danger">立即停止</button></div>
   </section>
+  <ol id="grasp-flow" aria-label="抓放阶段"><li>观察</li><li>选物</li><li>执行</li><li>复核</li></ol>
   <section class="layout">
     <figure class="live"><div class="stage"><img id="live" alt="左腕实时画面：绿框为跟踪目标，蓝线为横向参考，橙线为进入两指的判据"><canvas id="pick" width="640" height="480"></canvas></div>
       <figcaption id="caption">开启相机后，在画面上拖出一个框选中目标（尽量只包住物体本身）。</figcaption></figure>
@@ -42,11 +53,11 @@
       <div class="options"><label>后退授权（用户原话） <input id="reverse-auth" type="text" maxlength="120" placeholder="例：向后移动10-20厘米完全没问题"></label>
         <label>后退 <input id="back-cm" type="number" step="1" min="1" max="20" value="5"> cm</label></div>
       <div class="buttons"><button id="reposition">底盘后退让位</button></div></div>
-    <div class="card"><h2>3 · 参数</h2><p class="hint">按模型厘米；桌面高度是相对左肩抬升轴。</p>
-      <div class="options" id="config"></div><div class="buttons"><button id="save-config" class="quiet">保存参数</button></div></div>
+    <details class="card"><summary>调试参数</summary><p class="hint">按模型厘米；桌面高度是相对左肩抬升轴。</p>
+      <div class="options" id="config"></div><div class="buttons"><button id="save-config" class="quiet">保存参数</button></div></details>
   </section>
   <section class="card"><h2>最近记录</h2><div id="runs" class="runs"></div></section>
-  <section class="card"><h2>知识库</h2><p class="hint">大模型或人工框选并成功抓取后，保存目标外观与成功参数；之后本地识别自动框选，并统计与大模型框的一致率。</p><div id="knowledge" class="runs"></div></section>
+  <details class="card"><summary>知识库与识别记录</summary><p class="hint">大模型或人工框选并成功抓取后，保存目标外观与成功参数；之后本地识别自动框选，并统计与大模型框的一致率。</p><div id="knowledge" class="runs"></div></details>
   <section class="card"><h2>能力边界</h2><ul class="limits">
     <li>目标由人（或一次大模型调用）框选；之后只用模板匹配跟踪，大幅转动、强反光或被遮挡时可能跟丢，跟丢即停止。</li>
     <li>没有自动识别人员：开始前确认工作区无人，运行中任何人靠近请立即停止；手柄任意输入也会中止。</li>

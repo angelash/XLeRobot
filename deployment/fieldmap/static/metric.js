@@ -117,5 +117,6 @@ if(root){
   $('metricLayer').addEventListener('change',()=>action(async()=>{const pid=$('metricLayer').value,version=++generation;if(pid==='robot')display=data;else{const result=await request('/sessions/'+data.id+'/priors/'+encodeURIComponent(pid));if(version!==generation)return;display=result;}preview=null;$('metricCandidates').replaceChildren();$('metricPlanResult').textContent=pid==='robot'?'可计算本机回放中的路径预览。':'外部自由格不表示本机净空；先验层不参与本机路径计算。';draw();}));
   canvas.addEventListener('click',event=>{if(!transform||!data||display!==data)return;const rect=canvas.getBoundingClientRect(),t=transform,x=(event.clientX-rect.left)*t.width/rect.width,y=(event.clientY-rect.top)*t.height/rect.height;const g=t.grid,cx=(x-t.left)/t.size,cy=g.height-(y-t.top)/t.size;if(cx<0||cy<0||cx>=g.width||cy>=g.height)return;action(()=>calculate([g.origin_x_m+cx*g.resolution_m,g.origin_y_m+cy*g.resolution_m]));});
   new ResizeObserver(()=>draw()).observe(canvas.parentElement);
-  action(()=>listing());
+  if(window.SpacePanels)window.SpacePanels.on('metric',()=>action(()=>listing()));
+  else action(()=>listing());
 }

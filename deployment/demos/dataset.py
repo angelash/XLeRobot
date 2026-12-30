@@ -13,7 +13,7 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from .recording import CAMERAS, NAMES, check_rows, digest, episode_dir, save_json
+from .recording import CAMERAS, CHANNELS, check_rows, digest, episode_dir, save_json
 
 STAGES = ("acquire", "approach", "close", "lift", "hold", "place", "release")
 OUTCOMES = ("success", "failure", "unknown")
@@ -26,8 +26,11 @@ def read_episode(folder):
     reviews = sorted((folder / "reviews").glob("*.json"))
     review = json.loads(reviews[-1].read_text("utf8")) if reviews else None
     info["review"] = review
+    purpose = info.get("purpose", "dual")
     ready = bool(
-        info["status"] == "closed"
+        purpose in ("dual", "left")
+        and info.get("joint_names") == CHANNELS[purpose]
+        and info["status"] == "closed"
         and info.get("quality", {}).get("paired")
         and review
         and review["outcome"] == "success"
@@ -101,17 +104,19 @@ def read_image(folder, row, camera):
 
 def verified(folder):
     info = read_episode(folder)
-    if not info.get("quality", {}).get("usable_for_training") or info.get("joint_names") != NAMES:
+    purpose = info.get("purpose", "dual")
+    if not info.get("quality", {}).get("usable_for_training"):
         raise ValueError(f"{folder.name} 尚缺有效样本或独立成功复核")
     rows = rows_from(folder)
-    if digest(rows) != info["rows_hash"] or not check_rows(rows, info["fps"])["paired"]:
+    if digest(rows) != info["rows_hash"] or not check_rows(rows, info["fps"], purpose)["paired"]:
         raise ValueError("采样数据有缺口或发生变化")
     events = (folder / "events.jsonl").read_bytes()
     if hashlib.sha256(events).hexdigest() != info["events_hash"]:
         raise ValueError("动作事件校验失败")
     records = [json.loads(line) for line in events.splitlines()]
     if not any(e["type"] == "input" for e in records) or not any(
-        e["type"] == "goal_written" and e["joint"] <= 6 for e in records
+        e["type"] == "goal_written" and 1 <= e["joint"] <= 6
+        and (purpose != "left" or e.get("port") == info["arm_ports"]["left"]) for e in records
     ):
         raise ValueError("缺少手动输入或机械臂成功下发记录")
     return info, rows, records
@@ -182,9 +187,10 @@ def export_dataset(folders, dest):
             split, scene = review["split"], review["scene"]
             if scenes.setdefault(scene, split) != split:
                 raise ValueError("同一场次禁止跨训练、验证或测试集")
-            key = (info["calibration"], info["fps"], info["action_source"], info["state_source"])
+            names = info["joint_names"]
+            key = (info["calibration"], info["fps"], info["action_source"], info["state_source"], tuple(names))
             if signature is not None and key != signature:
-                raise ValueError("不同标定、频率或动作定义需要分批导出")
+                raise ValueError("不同标定、轴顺序、频率或动作定义需要分批导出")
             signature = key
             for row in rows:
                 images = {}
@@ -193,7 +199,7 @@ def export_dataset(folders, dest):
                         images[f"observation.images.cam{camera}"] = np.asarray(image.convert("RGB")).copy()
                 if split not in splits:
                     features = {
-                        k: {"dtype": "float32", "shape": (12,), "names": NAMES}
+                        k: {"dtype": "float32", "shape": (len(names),), "names": names}
                         for k in ("observation.state", "action")
                     }
                     features.update(
@@ -232,6 +238,9 @@ def export_dataset(folders, dest):
                     "timestamps": [r["t"] for r in rows],
                     "rows_hash": info["rows_hash"],
                     "calibration": info["calibration"],
+                    "purpose": info.get("purpose", "dual"),
+                    "joint_names": names,
+                    "events_hash": info["events_hash"],
                 }
             )
         for dataset in splits.values():

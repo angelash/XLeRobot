@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .recording import CAMERAS, NAMES, save_json
+from .recording import CAMERAS, CHANNELS, NAMES, save_json
 
 
 def timely_sample(chunk_length, fps, elapsed_ms, remaining):
@@ -24,6 +24,11 @@ def training_splits(root):
     manifest = json.loads((root / "episodes.json").read_text("utf8"))
     scenes, episodes, hashes, calibrations = {}, set(), set(), set()
     for item in manifest:
+        names = item.get("joint_names", NAMES)
+        purpose = item.get("purpose", "dual")
+        if (purpose not in ("left", "dual") or names != CHANNELS[purpose]
+                or names != manifest[0].get("joint_names", NAMES)):
+            raise ValueError("训练与验证必须使用同一组有效关节")
         scene = item["review"]["scene"]
         if scenes.setdefault(scene, item["split"]) != item["split"]:
             raise ValueError("场次跨越训练和评估集")
@@ -78,9 +83,15 @@ def experiment(
     ):
         raise ValueError("清单与数据长度不符")
     features = {key: PolicyFeature(FeatureType.VISUAL, tuple(train[0][key].shape)) for key in images}
-    features[state] = PolicyFeature(FeatureType.STATE, (12,))
+    names = manifest[0].get("joint_names", NAMES)
+    axes = len(names)
+    for dataset in (train, valid):
+        for key in (state, "action"):
+            if dataset[0][key].numel() != axes or dataset.features[key]["names"] != names:
+                raise ValueError("数据集关节顺序与录制清单不匹配")
+    features[state] = PolicyFeature(FeatureType.STATE, (axes,))
     transform = {
-        "joint_names": NAMES,
+        "joint_names": names,
         "center_raw": 2048,
         "scale_raw": 2048,
         "image_keys": images,
@@ -93,7 +104,7 @@ def experiment(
         saved.setdefault("model", "act")
         if not checkpoint.is_dir() or saved != transform:
             raise ValueError("候选模型与当前采样定义不匹配")
-    outputs = {"action": PolicyFeature(FeatureType.ACTION, (12,))}
+    outputs = {"action": PolicyFeature(FeatureType.ACTION, (axes,))}
     if model == "smolvla":
         from lerobot.policies.smolvla.configuration_smolvla import SmolVLAConfig
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
@@ -106,8 +117,8 @@ def experiment(
         if not weights or not weights.is_dir() or not processor or not processor.is_dir():
             raise ValueError("SmolVLA 需要本地权重和相匹配的 SmolVLM 处理器")
         config = SmolVLAConfig.from_pretrained(str(weights), local_files_only=True)
-        if not isinstance(config, SmolVLAConfig) or min(config.max_action_dim, config.max_state_dim) < 12:
-            raise ValueError("SmolVLA 的填充空间不足以容纳十二轴数据")
+        if not isinstance(config, SmolVLAConfig) or min(config.max_action_dim, config.max_state_dim) < axes:
+            raise ValueError("SmolVLA 的填充空间不足以容纳当前关节")
         # smolvla_base's 6-D fields describe a different robot. Both projection
         # matrices operate on padded features. Always use the recorded channel order.
         config.input_features, config.output_features = features, outputs
@@ -194,8 +205,9 @@ def experiment(
 
     durations, errors, baseline = [], [], []
     delayed_errors = []
+    persistence, moving_errors, moving_baseline = [], [], []
     coverage = Counter()
-    last_episode, previous = None, None
+    last_episode, previous, last_target = None, None, None
     max_jump, invalid = 0.0, 0
     policy.eval()
     with torch.inference_mode(), (output / "predictions.jsonl").open("x", encoding="utf8") as stream:
@@ -222,6 +234,11 @@ def experiment(
             coverage[episode] += 1
             if episode == last_episode:
                 max_jump = max(max_jump, float((first - previous).abs().max()))
+                persistence.append(float((last_target - frame["action"]).abs().mean()))
+                if not torch.equal(last_target, frame["action"]):
+                    moving_errors.append(errors[-1])
+                    moving_baseline.append(baseline[-1])
+            last_target = frame["action"]
             previous, last_episode = first, episode
             stream.write(
                 json.dumps(
@@ -248,6 +265,11 @@ def experiment(
         "total_validation_frames": len(valid),
         "mae_raw": statistics.mean(errors),
         "hold_position_mae_raw": statistics.mean(baseline),
+        "repeat_previous_goal_mae_raw": statistics.mean(persistence) if persistence else None,
+        "moving_frames": len(moving_errors),
+        "moving_mae_raw": statistics.mean(moving_errors) if moving_errors else None,
+        "moving_hold_mae_raw": statistics.mean(moving_baseline) if moving_baseline else None,
+        "joint_names": names,
         "max_prediction_step_raw": max_jump,
         "chunks_outside_raw_range": invalid,
         "expired_or_cross_episode": len(errors) - len(delayed_errors),

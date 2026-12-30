@@ -5,6 +5,7 @@
 // stops renewing the 650 ms lease and the robot stops by itself.
 (() => {
   const M = window.VRMapping, Model = window.VRModel, C = window.VRControls, $ = id => document.getElementById(id);
+  const activePage = () => !document.hidden && !window.frameElement?.closest('[hidden]');
   const SEND_MS = 50, SHORT_MS = C.HOME_HOLD_MS;
   const CAMERAS = {head: 0, left: 2, right: 1};
   const JOINTS = {1: '肩水平', 2: '肩抬升', 3: '肘', 4: '腕俯仰', 5: '腕旋转'};
@@ -175,6 +176,11 @@
 
   // ---------- robot session ----------
   async function post(path, body, extra = {}) {
+    if(robot?.request_receipts&&globalThis.crypto?.getRandomValues&&
+       (path==='/api/web/start'||path==='/api/web/stop')){
+      const nonce=crypto.getRandomValues(new Uint8Array(16));
+      body={...body,request_id:Array.from(nonce,n=>n.toString(16).padStart(2,'0')).join('')};
+    }
     const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body), cache: 'no-store', ...extra});
     let data = null; try { data = await response.json(); } catch {}
@@ -182,7 +188,7 @@
     return data;
   }
   async function startControl() {
-    if (control || starting || !xr || xr.visibilityState !== 'visible' || document.hidden || hands.right.pad.secondary) return;
+    if (!activePage() || control || starting || !xr || xr.visibilityState !== 'visible' || document.hidden || hands.right.pad.secondary) return;
     if (settings.mode !== 'robot') { flash('当前是预演模式；在页面上选择“实机”后再开启'); return; }
     if (!inputReady || !Object.values(hands).some(h => h.tracked)) return;
     if (updates?.state().pending) { robotNote='发现新版本，退出 VR 后自动更新'; return; }
@@ -191,7 +197,7 @@
     robotNote = '正在连接实机…'; status(robotNote);
     try {
       const data = await post('/api/web/start', {mode: 'vr'}, {signal: timeout(20000)});
-      if (starting !== attempt || xr !== attempt.session || xr.visibilityState !== 'visible' || document.hidden) {
+      if (!activePage() || starting !== attempt || xr !== attempt.session || xr.visibilityState !== 'visible' || document.hidden) {
         // The response can arrive after B, pagehide or XR end. Stop that exact
         // returned token; it must never revive an abandoned control session.
         await post('/api/web/stop', {session_id: data.session_id}, {keepalive: true});
@@ -216,7 +222,12 @@
       stopsPending++;
       post('/api/web/stop', {session_id: id}, {keepalive: true}).then(d => {
         robot = d; acceptFeedback(d.vr?.feedback);
-      }).catch(() => {}).finally(()=>{stopsPending--;updates?.apply();});
+      }).catch(() => {
+        if(!control&&!starting){
+          robotNote='停止回执缺失，等待控制器状态';
+          flash(robotNote,true);
+        }
+      }).finally(()=>{stopsPending--;updates?.apply();});
     }
     else if (robot?.active && robot.mode === 'vr' && !xr) flash('本页没有持有该会话；请在开启它的页面或头显里结束');
     refreshButtons();
@@ -248,7 +259,7 @@
       home, scale: settings.scale, ratio: Math.max(.25, settings.ratio * (fine ? .5 : 1))};
   }
   function send(now) {
-    if (!control || inFlight || now - lastSent < SEND_MS) return;
+    if (!control || !activePage() || inFlight || now - lastSent < SEND_MS) return;
     inFlight = true; lastSent = now;
     const session = control, started = performance.now();
     post('/api/web/vr-input', {session_id: session.id, seq: session.seq++, ...payload()}, {signal: timeout(1500)})
@@ -796,7 +807,7 @@
     };
   }
   function updatePreview() {
-    if (document.hidden || previewRender.pending) return;
+    if (!activePage() || previewRender.pending) return;
     const pose = side => {
       const a = displayModel()[side];
       return a ? {lift:a.lift, elbow:a.elbow, wrist:a.wrist, pan:a.pan, roll:a.roll, grip:a.grip, anchor:!!a.anchor} : null;
@@ -813,6 +824,13 @@
   }
 
   // ---------- lifecycle ----------
+  window.addEventListener('message', e=>{
+    if(e.origin!==location.origin || e.source!==window.parent || e.data?.type!=='studio-page')return;
+    if(!e.data.active){
+      if(control||starting)stopControl('已离开 VR 页面，清除旧输入');
+      if(xr)xr.end().catch(()=>{});
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopControl('页面切到后台，已停止');
     else updates?.check();
@@ -824,11 +842,11 @@
   window.addEventListener('pageshow', ()=>{startPreviewWorker();updates?.check();});
   window.addEventListener('focus', ()=>updates?.check());
   bindSettings(); checkReady(); pollRobot(); pollReadiness();
-  drawControllerGuides(); setInterval(drawControllerGuides,100);
-  setInterval(() => { pollRobot(); pollReadiness(); }, 1500);
+  drawControllerGuides(); setInterval(()=>{if(activePage())drawControllerGuides();},100);
+  setInterval(() => { if(activePage()){pollRobot();pollReadiness();} }, 1500);
   const preview2d = $('preview-views');
   drawPreview(preview2d); previewVersion++; startPreviewWorker(); updatePreview(); setInterval(updatePreview, 200);
-  updates?.check();setInterval(()=>{if(!document.hidden)updates?.check();},5000);
+  updates?.check();setInterval(()=>{if(activePage())updates?.check();},5000);
   window.XLeRobotVR = {hands, sim, settings, payload, drawStatus, drawPreview, drawControllerGuides, displayModel, panelLayout,
     state: () => ({control: !!control, starting: !!starting, robot, robotNote, readiness, jogMode, jogJoint, inputReady,
       feedbackAgeMs: feedbackAge(), previewRender:{...previewRender}, updates:updates?.state(), xrActive: !!xr, placement: placement ? Array.from(placement) : null})};

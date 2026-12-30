@@ -13,8 +13,9 @@ function bearing(){const angle=Number($('surroundBearing').value);put('surroundB
   const candidates=scan.views.filter(v=>indices.includes(v.index));
   const view=candidates.sort((a,b)=>Math.abs(normalize(a.heading_deg-angle))-Math.abs(normalize(b.heading_deg-angle)))[0];
   $('surroundPhoto').hidden=!known||!view;
-  if(view){$('surroundPhoto').src=view.url;$('surroundOriginal').href=view.url;put('surroundPhotoCaption',`源视向 ${view.heading_deg.toFixed(1)}° · ${new Date(view.captured_at*1000).toLocaleTimeString('zh-CN',{hour12:false})} · 原图`);}
-  else put('surroundPhotoCaption','此方位尚未采到原图；保持未知。');
+  $('surroundOriginal').hidden=!known||!view;
+  if(known&&view){$('surroundPhoto').src=view.url;$('surroundOriginal').href=view.url;put('surroundPhotoCaption',`源视向 ${view.heading_deg.toFixed(1)}° · ${new Date(view.captured_at*1000).toLocaleTimeString('zh-CN',{hour12:false})} · 原图`);}
+  else{$('surroundOriginal').removeAttribute('href');$('surroundPhoto').removeAttribute('src');put('surroundPhotoCaption','此方位缺少覆盖，保留未知。');}
   ring(angle);
 }
 function ring(current=Number($('surroundBearing').value)){
@@ -77,4 +78,5 @@ $('surroundScan').addEventListener('change',loadScan);$('surroundModel').addEven
 $('surroundFit').addEventListener('click',()=>{zoom=1;pan=[0,0];drawMap();});
 for(const[id,factor]of [['surroundZoomIn',1.25],['surroundZoomOut',.8]])$(id).addEventListener('click',()=>{zoom=Math.max(.4,Math.min(7,zoom*factor));drawMap();});
 let drag=null;$('surroundMap').addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY,...pan];e.currentTarget.setPointerCapture(e.pointerId);});$('surroundMap').addEventListener('pointermove',e=>{if(!drag)return;const scale=760/e.currentTarget.getBoundingClientRect().width;pan=[drag[2]+(e.clientX-drag[0])*scale,drag[3]+(e.clientY-drag[1])*scale];drawMap();});$('surroundMap').addEventListener('pointerup',()=>drag=null);$('surroundMap').addEventListener('pointercancel',()=>drag=null);
-refresh();setInterval(()=>{if(!document.hidden)refresh();},20000);
+window.SpacePanels.on('ring',refresh);
+setInterval(()=>{if(window.SpacePanels.active('ring'))refresh();},20000);

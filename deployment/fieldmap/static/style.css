@@ -27,3 +27,42 @@
 .spatial-context .context-heading>.text-button{margin-left:auto;color:#b5c89e;border-color:#62764f;white-space:nowrap}.context-evidence-panel .observation-strip{padding:10px 0 2px}.review-assessment{color:#ccddb8;font-size:11px;line-height:1.9;border-left:2px solid #8dba69;padding:9px 12px;background:#243021;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .history-layer-bar{display:flex;align-items:center;gap:12px;padding:9px 15px;border-bottom:1px solid var(--line);font-size:10px;background:#1a241c}.history-layer-bar button{font-size:11px;padding:7px 13px;white-space:nowrap}.history-layer-bar button[aria-pressed=true]{color:#d6f281;border-color:#78914f;background:#304124}.history-layer-bar span{color:#a2b193;line-height:1.7}.history-layer-bar button[aria-pressed=false]{color:#a2aea2}@media(max-width:760px){.history-layer-bar{padding:8px 11px;gap:9px}.history-layer-bar span{font-size:9px}}
+
+/* Same-origin Studio navigation. Hidden sections retain form and camera choices. */
+body[data-panel] main{padding:0;max-width:none}
+#space-panels{display:flex;flex-wrap:wrap;gap:5px;border-bottom:1px solid #ccd9cf;margin:0 0 12px}
+#space-panels[hidden]{display:none}
+#space-panels a{color:#385c50;text-decoration:none;min-height:44px;display:flex;align-items:center;padding:5px 14px;font:600 14px "Microsoft YaHei",sans-serif;border-bottom:3px solid transparent}
+#space-panels [aria-current]{color:#0c6345;border-color:#18674c}
+body[data-panel] .intro{margin:0;padding:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:9px}
+body[data-panel] .intro h1,body[data-panel] .intro .eyebrow,body[data-panel] .mode-stamp,body[data-panel] .data-switch,body[data-panel]:not([data-panel=plan]) .intro>div:first-child{display:none}
+body[data-panel] .intro .summary{margin:0;font-size:13px;max-width:660px}
+body[data-panel] .intro-actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-left:auto}
+body[data-panel] .intro-actions .stop{min-height:42px;padding:8px 13px;font-size:14px}
+body[data-panel] .telemetry{margin:2px 0 10px}
+body[data-panel]:not([data-panel=scan]) main>.spatial-memory,
+body[data-panel]:not([data-panel=scan]) main>.body-preview,
+body[data-panel]:not([data-panel=scan]) main>.scan-record,
+body[data-panel]:not([data-panel=metric]) main>.metric-workspace,
+body[data-panel]:not([data-panel=ring]) main>.surround-workspace,
+body[data-panel]:not([data-panel=cloud]) main>.phone-space,
+body[data-panel]:not([data-panel=history]):not([data-panel=plan]) main>:is(.archive-controls,.workspace,.timeline-panel,.spatial-context,.review-workspace),
+body[data-panel]:not([data-panel=history]) main>.event-review,
+body[data-panel] main>footer{display:none!important}
+@media(max-width:720px){
+ #space-panels{display:grid;grid-template-columns:repeat(3,1fr)}
+ #space-panels a{justify-content:center;padding:4px 2px;font-size:13px}
+ body[data-panel] .intro-actions{justify-content:space-between;width:100%}
+ body[data-panel] .telemetry{gap:6px;font-size:12px}
+}
+
+body[data-panel] #space-panels{background:#172e28;border-color:#476357;margin:0}
+body[data-panel] #space-panels a{color:#d6e6dc}
+body[data-panel] #space-panels a[aria-current]{color:#d8f581;border-color:#d8f581}
+body[data-panel] .intro, body[data-panel] .intro .intro-actions{min-height:0;padding:5px 10px;display:flex;flex-direction:row;flex-wrap:wrap;gap:8px;align-items:center}
+body[data-panel] .intro .intro-actions{padding:0;justify-content:space-between}
+body[data-panel] .surround-workspace{margin-top:8px}
+body[data-panel] .surround-heading,body[data-panel] .phone-space-heading{padding:12px 15px}
+body[data-panel] .surround-heading h2,body[data-panel] .phone-space-heading h2{font:600 18px/1.4 "Microsoft YaHei",sans-serif;margin:0;letter-spacing:0}
+body[data-panel] :is(.surround-heading,.phone-space-heading) p{display:none}
+body[data-panel] .surround-selectors{padding:12px 15px}

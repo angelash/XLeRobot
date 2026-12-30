@@ -78,8 +78,11 @@ const StorageView = (() => {
   }
   if (typeof document !== 'undefined') {
     $('refresh').addEventListener('click',refresh);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
-    poll();setInterval(poll,5000);
+    function refreshVisible() {
+      if (!document.hidden && !globalThis.frameElement?.closest('[hidden]')) return poll();
+    }
+    document.addEventListener('visibilitychange',refreshVisible);
+    refreshVisible();setInterval(refreshVisible,5000);
   }
   return {bytes, esc, spark};
 })();

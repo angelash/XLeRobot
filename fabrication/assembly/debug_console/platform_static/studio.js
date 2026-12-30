@@ -6,17 +6,18 @@ const Studio = (() => {
   pages.splice(2,0,['teleop','键盘遥控','⌨'],['vr','VR遥控','◎']);
   pages.push(['storage','存储空间','15']);
   pages.splice(pages.findIndex(([id])=>id==='data')+1,0,['demos','示范与验证','●']);
+  pages.push(['overview','旧版总览'],['tasks','任务'],['history','历史资料'],['lab','实验室']);
   const labels={integrated:'已接入',adaptation:'待适配',guide:'图文指南',reference:'社区参考'};
   const groups={control:'遥操作',hardware:'硬件与设备',data:'数据',simulation:'仿真',vision:'视觉',learning:'学习',application:'应用与架构'};
   const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date=s=>s?new Date(s).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
   const fmt=n=>Number(n||0).toFixed(1), badge=s=>`<span class="tag ${s}">${labels[s]||esc(s)}</span>`;
-  let catalog,status,library={recordings:[],poses:[],experiments:[]},route='home',routeVersion=0,sourceRaw='',capState='all',capGroup='all',player=null,playerFrame=0,playing=false,playStart=0,playOrigin=0,sandbox=null,hold=null,holdBusy=false,qualityBlob=null,pollBusy=false;
-  let toastTimer,lastControlStatus=0;
+  let catalog,status,library={recordings:[],poses:[],experiments:[]},route='home',routeVersion=0,sourceRaw='',capState='all',capGroup='all',player=null,playerFrame=0,playing=false,playStart=0,playOrigin=0,sandbox=null,hold=null,holdBusy=false,qualityBlob=null,pollBusy=null;
+  let toastTimer,pageRequest,sourceVersion=0;
   function heartbeatAllowed(s,page,visible,age){return page==='control'&&visible&&age<2500&&s?.upstream_connected&&s.runtime?.controller?.controller==='online'&&!s.runtime.controller.paused;}
-  async function controlHeartbeat(){if(heartbeatAllowed(status,route,!document.hidden,Date.now()-lastControlStatus))await api('/api/controller/heartbeat',{}).catch(()=>{});}
-  async function api(path,payload,raw=false){
+  async function api(path,payload,raw=false,signal){
     const options=payload===undefined?{}:raw?{method:'POST',body:payload,headers:{'Content-Type':payload.type||'application/octet-stream'}}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+    if(signal)options.signal=signal;
     const res=await fetch(path,options);let data;
     try{data=await res.json();}catch{data={detail:'服务未返回有效数据'};}
     if(!res.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail||data));
@@ -29,15 +30,14 @@ const Studio = (() => {
   function sourceButtons(paths){return `<div class="sources">${paths.map(p=>catalog.source_ids[p]?`<button class="source-link" data-source="${catalog.source_ids[p]}">${esc(p.split('/').pop())} ↗</button>`:'').join('')}</div>`;}
   const empty=(t,p)=>`<div class="empty"><strong>${t}</strong>${p}</div>`;
   function feature(id,title,desc,target){return `<a class="card feature" href="#${target||id}"><div class="feature-icon">${StudioVisuals.icon(id)}</div><span class="arrow">↗</span><h3>${title}</h3><p>${desc}</p><span class="subtle">进入工作区 →</span></a>`;}
-  function home(){
+  function overview(){
     const integrated=catalog.capabilities.filter(c=>c.state==='integrated').length;
     return `<section class="hero"><div class="hero-copy"><p class="eyebrow">BUILD. CONTROL. LEARN.</p><h1>你的机器人，<br>在这里<em>学会更多。</em></h1><p>连接双臂与双轮，留下每一次尝试。<br>从遥操作、仿真到视觉与学习，在同一个工作台推进。</p><div class="actions"><a class="button primary" href="#control">进入控制中心 ↗</a><a class="button" href="#manual/start">从这里开始</a></div></div><div class="hero-art"><img src="${catalog.media.robot}" alt="XLeRobot 双臂移动推车官方插画"><span class="hero-note">TWO ARMS. MANY POSSIBILITIES.</span></div></section>
     <section class="grid four"><div class="card stat"><div class="stat-label">控制服务 <span>↗</span></div><div class="value" id="stat-service">—</div><span class="caption" id="stat-session">读取会话…</span></div><div class="card stat"><div class="stat-label">实测电机 <span>◎</span></div><div class="value"><span id="stat-motors">—</span><small>/ 16</small></div><span class="caption">两块控制板 · 实时回读</span></div><div class="card stat"><div class="stat-label">平台工具 <span>⌘</span></div><div class="value">${integrated}<small>/ ${catalog.capabilities.length}项能力</small></div><span class="caption">其余能力附适配路线与来源</span></div><div class="card stat"><div class="stat-label">我的资产 <span>▤</span></div><div class="value" id="stat-assets">—</div><span class="caption">状态轨迹 · 姿态 · 实验配置</span></div></section>
     <div class="section-heading"><h2>继续探索</h2><a href="#capabilities">查看全部 ${catalog.capabilities.length} 项能力 ↗</a></div><section class="grid two">${feature('fieldmap','先看清，周围的空间','对照环视照片，复核物品、候选地面与遮挡盲区。')}${feature('control','双臂，协同在你手中','键盘与按钮驾驶、双臂联动、逐关节精调与原版Xbox映射。','teleop')}${feature('data','把操作，变成经验','记录状态、拖动时间轴回看、保存姿态并导出轨迹。')}${feature('simulation','先在模型里，试一试','使用独立运动学沙盒，回顾推车高度与机械臂布局研究。')}</section>
     <div class="section-heading"><h2>让下一步更清楚</h2><a href="#manual">打开图文手册 ↗</a></div><section class="grid two"><div class="card"><p class="eyebrow">A PRACTICAL PATH</p><h2>从一个小任务开始。</h2>${[['01','连上并看清','核对电机、相机与手柄状态。','devices'],['02','遥操作一遍','固定底盘和目标，感受控制与限位。','control'],['03','留下可学习的演示','先回看状态，再升级同步图像采集。','manual/record']].map(x=>`<div class="step-row"><span class="step-num">${x[0]}</span><div><h3>${x[1]}</h3><p>${x[2]}</p></div><a href="#${x[3]}">前往 ↗</a></div>`).join('')}</div><div class="card dark-card"><p class="eyebrow">YOUR ROBOT, YOUR WAY</p><h2>Windows上车，<br>远程管理工坊。</h2><p>按你的新方案，把Windows笔记本作为车载中控。通过SSH部署与查看状态，家中台式机可继续提供额外算力；迁移步骤与设备验收都放进同一份指南。</p><a class="button lime" href="#manual/mobile">查看迁移与远程指南 ↗</a><div class="sources">${guideButton('vr','探索PICO遥操作')}</div></div></section>`;
   }
-  function devicePage(){return heading('DEVICES & TELEMETRY','每个设备，都有清楚的状态。','实时读取沿用现有串口所有者；不会重复打开设备。',guideButton('assembly','拼装与维护手册 ↗'))+
-    `<div class="grid two"><div class="card"><p class="eyebrow">CONNECTION TOPOLOGY</p><h2>设备连接</h2><div id="device-connections"></div><div class="notice" id="device-error">读取设备状态…</div><div class="actions"><button class="button compact" id="read-limits">读取设备限位</button>${guideButton('limits')}</div></div><div class="card"><p class="eyebrow">HOLD POSITION</p><h2>扭矩与支撑</h2><p>开启时读取当前位置并写为保持目标。关闭扭矩后机械臂可能失去支撑。</p><div class="field-inline"><label class="field">范围<select id="torque-scope"><option value="all">全部电机</option><option value="single">单个电机</option></select></label><label class="field">控制板<select id="torque-port"><option>COM3</option><option>COM4</option></select></label><label class="field">ID<input id="torque-id" type="number" min="1" max="10" value="1"></label></div><label class="check"><input id="torque-confirm" type="checkbox">我已支撑机械臂，并确认所选设备与操作范围。</label><div class="actions"><button class="button primary" id="torque-on" disabled>保持当前位置</button><button class="button warn" id="torque-off" disabled>关闭扭矩</button></div><p class="subtle" id="torque-reason">接管在线时此处阻挡扭矩操作；由你结束接管后再操作。</p></div></div>
+  function devicePage(){return `<div class="grid two"><div class="card"><p class="eyebrow">CONNECTION TOPOLOGY</p><h2>设备连接</h2><div id="device-connections"></div><div class="notice" id="device-error">读取设备状态…</div><div class="actions"><button class="button compact" id="read-limits">读取设备限位</button>${guideButton('limits')}</div></div><details class="card maintenance"><summary>维护 · 扭矩与支撑</summary><p>开启时读取当前位置并写为保持目标。关闭扭矩后机械臂可能失去支撑。</p><div class="field-inline"><label class="field">范围<select id="torque-scope"><option value="all">全部电机</option><option value="single">单个电机</option></select></label><label class="field">控制板<select id="torque-port"><option>COM3</option><option>COM4</option></select></label><label class="field">ID<input id="torque-id" type="number" min="1" max="10" value="1"></label></div><label class="check"><input id="torque-confirm" type="checkbox">我已支撑机械臂，并确认所选设备与操作范围。</label><div class="actions"><button class="button primary" id="torque-on" disabled>保持当前位置</button><button class="button warn" id="torque-off" disabled>关闭扭矩</button></div><p class="subtle" id="torque-reason">接管在线时此处阻挡扭矩操作；由你结束接管后再操作。</p></details></div>
     <div class="section-heading"><h2>实测编码器</h2><span class="tag">实测值 / 非模型计划值</span></div><div class="card" id="motor-readings"></div><div class="section-heading"><h2>相机视图</h2><span class="subtle">点击后读取视频 · 物理对应需实际遮挡确认</span></div><div class="grid three">${[0,1,2].map(i=>`<div class="card"><h3>UVC / ${String(i+1).padStart(2,'0')}</h3><span class="subtle" id="cam-state-${i}">等待状态</span><div class="camera"><img id="camera-${i}" alt="第${i+1}路相机实时画面" hidden><span class="placeholder">NO STREAM</span><span class="camera-label">CAM ${i}</span></div><button class="button compact" data-camera="${i}">打开画面</button></div>`).join('')}</div>`;}
   function dataPage(){return heading('DATA STUDIO','让每次尝试，都留下经验。','录制、回看与姿态收藏，把调试过程变成可检查的资料。','<a class="button primary" href="#demos">同步示范与验证 →</a>'+guideButton('record','数据采集图解 ↗'))+
     `<section class="grid two"><div class="card"><p class="eyebrow">CAPTURE A SESSION</p><h2>记录状态轨迹</h2><form id="record-form"><label class="field">轨迹名称<input name="name" required maxlength="80" placeholder="例如：左臂伸取 / 第一次尝试"></label><div class="field-inline"><label class="field">任务描述<input name="task" maxlength="400" placeholder="这次想验证什么？"></label><label class="field">采样频率<select name="fps"><option value="2">2 Hz</option><option value="5" selected>5 Hz</option><option value="10">10 Hz</option></select></label></div><div class="actions"><button class="button primary" id="record-start">● 开始录制</button><button type="button" class="button" id="record-stop" disabled>■ 停止并保存</button></div></form><div class="record-status" id="record-status"><i class="record-dot"></i><span>等待一次新的尝试</span></div><p class="subtle" style="margin-top:14px">包含计划姿态、实测编码器、手柄输入与来源。上限30分钟或10000帧。</p></div><div class="card"><p class="eyebrow">POSE BOOKMARKS</p><h2>保存当前姿态</h2><form id="pose-form"><label class="field">姿态名称<input name="name" required maxlength="80" placeholder="例如：桌面上方 / 预备位"></label><label class="field">来源<select name="source"><option value="runtime">当前控制服务</option><option value="sandbox">独立沙盒</option></select></label><label class="field">备注<input name="note" maxlength="500" placeholder="保留你的观察与用途"></label><button class="button">＋ 保存姿态快照</button></form><p class="subtle" style="margin-top:16px">当前可收藏、查看和载入沙盒。快照不能直接执行实机复位。</p></div></section><div class="notice amber">状态轨迹没有同步相机图像，不能直接当作LeRobot训练数据。回看只更新可视化，不控制实机。</div>
@@ -55,30 +55,48 @@ const Studio = (() => {
   async function navigate(){
     const version=++routeVersion;stopHold();cancelDemo();playing=false;const parts=location.hash.slice(1).split('/');route=pages.some(x=>x[0]===parts[0])?parts[0]:'home';
     $('current-page').textContent=pages.find(x=>x[0]===route)[1];document.title=`${$('current-page').textContent} · XLeRobot Studio`;
-    $('navigation').querySelectorAll('a').forEach(a=>{const active=a.hash==='#'+route;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
+    pageRequest?.abort();
+    pageRequest=new AbortController();
+    StudioDesk.enter(route,parts[1]);
     document.body.dataset.workspace=route;
+    $('page').querySelectorAll('img[src]').forEach(img=>img.removeAttribute('src'));
+    $('page').replaceChildren();
     $('sidebar').classList.remove('open');$('control-page').hidden=route!=='control';$('page').hidden=route==='control';window.scrollTo({top:0});
     for(const name of Object.keys(embedded))$(name+'-page').hidden=route!==name;
-    $('teleop-frame').contentWindow?.postMessage({type:'studio-page',active:route==='teleop'},location.origin);
+    for(const name of Object.keys(embedded)){
+      const frame=$(name+'-frame');
+      if(frame.hasAttribute('src'))notify(frame,name);
+    }
     if(embedded[route]){$('page').hidden=true;mountEmbedded(route);return;}
-    if(route==='control'){mountRuntime('original');return;}
-    if(route==='demos'){
-      StudioDemos.mount($('page'),{api,heading,toast,active:()=>version===routeVersion});
+    if(route==='control'){mountRuntime(parts[1]==='diagnostic'?'diagnostic':'original');return;}
+    if(route==='history'){
+      try{await StudioDesk.history($('page'),{api,esc,signal:pageRequest.signal,active:()=>version===routeVersion});}
+      catch(error){if(version===routeVersion)toast(error.message,true);}
       return;
     }
-    const renderers={home,devices:devicePage,data:dataPage,simulation:simulationPage,vision:visionPage,learning:learningPage,manual:()=>manualPage(parts[1]),capabilities:capabilitiesPage};
+    if(route==='demos'){
+      StudioDemos.mount($('page'),{api,heading,toast,view:parts[1],signal:pageRequest.signal,active:()=>version===routeVersion});
+      return;
+    }
+    const renderers={home:StudioDesk.home,overview,tasks:StudioDesk.taskPage,lab:StudioDesk.lab,devices:devicePage,data:dataPage,simulation:simulationPage,vision:visionPage,learning:learningPage,manual:()=>manualPage(parts[1]),capabilities:capabilitiesPage};
     $('page').innerHTML=renderers[route]();updateStatusUI();
+    if(route==='home')StudioDesk.observe(()=>status);
     try{
-      if(['data','learning'].includes(route)){library=await api('/api/platform/library');if(version!==routeVersion)return;renderLibrary();}
-      if(route==='simulation'){sandbox=await api('/api/platform/sandbox');if(version!==routeVersion)return;renderSandbox();}
-    }catch(e){toast(e.message,true);}
+      if(['data','learning'].includes(route)){library=await api('/api/platform/library',undefined,false,pageRequest.signal);if(version!==routeVersion)return;renderLibrary();}
+      if(route==='simulation'){sandbox=await api('/api/platform/sandbox',undefined,false,pageRequest.signal);if(version!==routeVersion)return;renderSandbox();}
+    }catch(e){if(version===routeVersion)toast(e.message,true);}
+  }
+  function notify(frame,name){
+    const active=route===name;
+    frame.contentWindow?.postMessage({type:'studio-page',active,parts:location.hash.slice(1).split('/')},location.origin);
   }
   function mountEmbedded(name){
     const frame=$(name+'-frame');
     if(!frame.getAttribute('src')){
       frame.addEventListener('load',()=>{
         const doc=frame.contentDocument;if(!doc?.body)return;
-        frame.studioResize=()=>{if($(name+'-page').hidden)return;frame.style.height=(name==='teleop'?Math.max(540,window.innerHeight-frame.getBoundingClientRect().top-12):Math.ceil(doc.body.getBoundingClientRect().height+4))+'px';};
+        notify(frame,name);
+        frame.studioResize=()=>{if($(name+'-page').hidden)return;frame.style.height=(name==='teleop'&&window.innerWidth>760?Math.max(540,window.innerHeight-frame.getBoundingClientRect().top-12):Math.ceil(doc.body.getBoundingClientRect().height+4))+'px';};
         new ResizeObserver(frame.studioResize).observe(doc.body);if(name==='teleop'){window.addEventListener('resize',frame.studioResize);new ResizeObserver(frame.studioResize).observe($('workspace'));}frame.studioResize();
       });
       frame.src=embedded[name];
@@ -100,19 +118,33 @@ const Studio = (() => {
     $('control-tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.runtime===name));
     frame.studioResize?.();
   }
-  function sessionInfo(s){const c=s?.runtime?.controller||{};if(!s?.upstream_connected)return {text:'控制服务离线',detail:'保留本地手册与独立沙盒；控制状态暂不可确认。',warn:true};if(c.controller==='online'&&s.runtime.control_profile==='web')return {text:'网页控制已开启',detail:'按住才运动；松键保持，空格停止，离开遥控页会结束会话。',warn:false};if(c.controller==='online')return {text:c.paused?'接管保留 · 已暂停':'接管在线 · 动作可用',detail:c.paused?c.pause_reason||'等待你恢复动作':'由你主动结束；触限与故障提示见控制中心。',warn:!!c.paused};return {text:'等待开启接管',detail:'选择目标、检查条件后由你开启；浏览工作台不会自动接管。',warn:false};}
+  function sessionInfo(s){
+    const r=s?.runtime||{},c=r.controller||{};
+    if(!s?.upstream_connected)return {text:'控制服务离线',detail:'控制状态暂不可确认，请检查设备连接。',warn:true};
+    if(c.controller==='online'&&r.control_profile==='web'){
+      const vr=r.web_control?.mode==='vr';
+      return {text:vr?'VR 控制中':'网页键盘控制中',detail:vr?'按 B 停止，释放后可重新操作。':'松开保持，空格停止，离开遥控页结束会话。',warn:false};
+    }
+    if(c.controller==='online'){
+      const text=r.control_profile==='diagnostic'?'单关节调试中':'手柄控制中';
+      return {text:c.paused?'接管保留 · 已暂停':text,detail:c.pause_reason||'请在手柄页查看当前控制目标。',warn:!!c.paused};
+    }
+    if(s.job?.kind)return {text:'任务执行中',detail:s.job.reason||'请在任务页查看执行状态。',warn:true};
+    if(r.hardware_owner?.telemetry_fresh===false&&!r.preview_only)return {text:'遥测待核对',detail:'没有完整的新扫描，查看设备状态。',warn:true};
+    return {text:r.preview_only?'隔离预览':'观察中',detail:'选择输入方式后可开启控制。',warn:false};
+  }
   function updateStatusUI(){
     if(!status)return;const r=status.runtime||{},c=r.controller||{},info=sessionInfo(status),motors=(r.ports||[]).reduce((a,p)=>a+(p.motors?.length||0),0);
     $('connection-dot').classList.toggle('online',!!status.upstream_connected);$('connection-text').textContent=status.upstream_connected?'服务已连接':'服务未连接';
-    const strip=$('session-strip');strip.classList.toggle('warn',info.warn);strip.innerHTML=`<strong>${esc(info.text)}</strong><span>${esc(info.detail)}</span><span class="tag">${r.control_profile==='original_preview'?'运动学预览':r.control_profile==='original_joint'?'关节实机 · 起点±2.8°':r.control_profile==='original_hardware'?'末端实机':r.control_profile==='diagnostic'?'单关节调试 · LB＋方向键':'未选择目标'}</span>`;
-    $('global-pause').disabled=!status.upstream_connected||c.controller!=='online'||c.paused;
-    if(route==='home' && $('stat-service')){$('stat-service').textContent=status.upstream_connected?'已连接':'离线';$('stat-session').textContent=info.text;$('stat-motors').textContent=motors;$('stat-assets').textContent=Object.values(status.counts||{}).reduce((a,b)=>a+b,0);}
-    if(route==='devices')renderDevices(r);
-    if(route==='data'){
+    const strip=$('session-strip');strip.classList.toggle('warn',info.warn);strip.innerHTML=`<strong>${esc(info.text)}</strong><span>${esc(info.detail)}</span><span class="tag">${!status.upstream_connected?'状态未知':c.controller!=='online'?'未接管':r.control_profile==='web'?'网页输入':r.control_profile==='original_preview'?'运动学预览':r.control_profile==='original_joint'?'关节实机 · 起点±2.8°':r.control_profile==='original_preset'?'预设直控':r.control_profile==='original_hardware'?'末端实机':r.control_profile==='diagnostic'?'单关节调试 · LB＋方向键':'未选择目标'}</span>`;
+    StudioDesk.update(status);
+    if(route==='overview' && $('stat-service')){$('stat-service').textContent=status.upstream_connected?'已连接':'离线';$('stat-session').textContent=info.text;$('stat-motors').textContent=motors;$('stat-assets').textContent=Object.values(status.counts||{}).reduce((a,b)=>a+b,0);}
+    if(route==='devices'&&$('device-connections'))renderDevices(r);
+    if(route==='data'&&$('record-start')){
       const rec=status.recording;$('record-start').disabled=!!rec||!status.upstream_connected;$('record-stop').disabled=!rec;
       $('record-status').classList.toggle('live',!!rec);$('record-status').innerHTML=`<i class="record-dot"></i><span>${rec?`${esc(rec.name)} · ${rec.frame_count}帧 · ${fmt(rec.duration_s)}秒 · ${rec.errors}次读取失败`:esc(status.recording_error||'等待一次新的尝试')}</span>`;
     }
-    if(route==='learning')$('environment-list').innerHTML=(status.environment||[]).map(e=>`<div class="env-row"><strong>${esc(e.name)}</strong> <span>${e.present?'环境存在':'未找到'}</span><div>${Object.entries(e.packages).filter(([,v])=>v).map(([k,v])=>`<span>${esc(k)} ${esc(v)}</span>`).join('')||'没有可索引的软件包'}</div></div>`).join('');
+    if(route==='learning' && $('environment-list'))$('environment-list').innerHTML=(status.environment||[]).map(e=>`<div class="env-row"><strong>${esc(e.name)}</strong> <span>${e.present?'环境存在':'未找到'}</span><div>${Object.entries(e.packages).filter(([,v])=>v).map(([k,v])=>`<span>${esc(k)} ${esc(v)}</span>`).join('')||'没有可索引的软件包'}</div></div>`).join('');
   }
   function deviceConnections(r,serviceConnected=true){
     const mapping=r.control_settings?.logical_ports;
@@ -144,7 +176,7 @@ const Studio = (() => {
     for(let i=0;i<3;i++)$('cam-state-'+i).textContent=r.cameras?.find(c=>c.camera===i)?.state||'设备状态未知';
   }
   function renderLibrary(){
-    if(route==='data'){
+    if(route==='data'&&$('record-start')){
       $('recordings-list').innerHTML=library.recordings.map(x=>`<div class="library-item"><span class="item-icon">REC</span><div><strong>${esc(x.name)}</strong><p>${date(x.created_at)} · ${x.frame_count}帧 · ${fmt(x.duration_s)}秒 · ${x.status==='recording'?'录制中':x.status==='interrupted'?'异常中断，已有帧可读':'已保存'}</p><p>${esc((x.source_profiles||[]).join(' / '))} · 读取失败 ${x.errors||0}次</p></div><div class="actions"><button class="button compact" data-recording="${x.id}">回看</button><a class="button compact" href="/api/platform/recordings/${x.id}/export">导出</a></div></div>`).join('')||empty('还没有轨迹','为这次尝试起个名字，开始第一份记录。');
       $('poses-list').innerHTML=library.poses.map(x=>`<div class="library-item"><span class="item-icon">POS</span><div><strong>${esc(x.name)}</strong><p>${date(x.created_at)} · ${esc(x.profile)}</p><p>${esc(x.note)}</p></div><div class="actions"><button class="button compact" data-pose-view="${x.id}">查看</button><button class="button compact" data-pose-load="${x.id}" ${!['sandbox','original_preview'].includes(x.profile)?'disabled':''}>载入沙盒</button></div></div>`).join('')||empty('收藏一个熟悉的姿态','只保存当前快照，实机不会因此动作。');
     }
@@ -187,14 +219,56 @@ const Studio = (() => {
     const inline=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1 ↗</a>');
     for(const row of raw.split('\n')){if(/^\s*```/.test(row)){out+=inCode?'</code></pre>':'<pre><code>';inCode=!inCode;continue;}if(inCode){out+=esc(row)+'\n';continue;}const h=row.match(/^(#{1,5})\s+(.+)/);if(h){out+=`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`;continue;}if(/^\s*[-*]\s+/.test(row)){out+=`<p>• ${inline(row.replace(/^\s*[-*]\s+/,''))}</p>`;continue;}if(row.trim())out+=`<p>${inline(row)}</p>`;}return out+(inCode?'</code></pre>':'');
   }
-  async function openSource(id){$('source-dialog').showModal();$('source-title').textContent='正在读取…';$('source-content').textContent='';$('source-path').textContent='';try{const s=await api('/api/platform/sources/'+id);sourceRaw=s.content;$('source-title').textContent=s.path.split('/').pop();$('source-path').textContent=s.path;$('source-kind').textContent=s.kind==='md'?'REPOSITORY MANUAL':'SOURCE CODE / READ ONLY';$('source-content').innerHTML=s.kind==='md'?markdown(s.content):`<pre><code>${esc(s.content)}</code></pre>`;}catch(e){$('source-content').textContent=e.message;}}
-  function search(q){q=q.trim().toLowerCase();const results=[...catalog.capabilities.filter(c=>(c.title+c.summary).toLowerCase().includes(q)).map(c=>({title:c.title,desc:labels[c.state]+' · '+c.summary,href:c.route==='manual'?'manual/'+c.guide:c.route})),...catalog.guides.filter(g=>(g.title+g.summary).toLowerCase().includes(q)).map(g=>({title:g.title,desc:'图文手册 · '+g.kicker,href:'manual/'+g.id})),...catalog.sources.filter(s=>s.path.toLowerCase().includes(q)).map(s=>({title:s.name,desc:s.path,source:s.id}))].slice(0,40);$('search-results').innerHTML=results.map(x=>`<button class="search-result" ${x.source?`data-search-source="${x.source}"`:`data-search-route="${x.href}"`}><strong>${esc(x.title)}</strong><small>${esc(x.desc)}</small></button>`).join('')||empty('未找到匹配内容','试试手柄、数据、训练、PICO或源文件名。');}
-  async function refresh(){if(pollBusy)return;pollBusy=true;try{status=await api('/api/platform/status');lastControlStatus=Date.now();updateStatusUI();}catch(e){if(status)status.upstream_connected=false;$('connection-text').textContent='平台连接中断';$('session-strip').textContent='平台暂未响应，控制器状态未知；不会自动取消你的接管。';$('global-pause').disabled=true;}finally{pollBusy=false;}}
+  async function openSource(id,archive=false){
+    const version=++sourceVersion;
+    const dialog=$('source-dialog');
+    dialog.showModal();
+    sourceRaw='';
+    $('source-copy').disabled=true;
+    $('source-title').textContent='正在读取…';
+    $('source-content').textContent='';
+    $('source-path').textContent='';
+    try{
+      const source=await api((archive?'/api/platform/archive/':'/api/platform/sources/')+id);
+      if(version!==sourceVersion||!dialog.open)return;
+      sourceRaw=source.content;
+      $('source-title').textContent=source.path.split('/').pop();
+      $('source-path').textContent=source.path;
+      $('source-kind').textContent=archive?'历史资料':source.kind==='md'?'项目手册':'源码 · 只读';
+      $('source-content').innerHTML=source.kind==='md'?markdown(source.content):`<pre><code>${esc(source.content)}</code></pre>`;
+      $('source-content').scrollTop=0;
+      $('source-copy').disabled=false;
+    }catch(error){if(version===sourceVersion)$('source-content').textContent=error.message;}
+  }
+  function search(q){q=q.trim().toLowerCase();const results=[...StudioDesk.docs.filter(d=>d.join(' ').toLowerCase().includes(q)).map(([title,href,desc])=>({title,href,desc})),...pages.filter(([id,name])=>name.toLowerCase().includes(q)).map(([href,title])=>({title,href,desc:'工作区'})),...catalog.capabilities.filter(c=>(c.title+c.summary).toLowerCase().includes(q)).map(c=>({title:c.title,desc:labels[c.state]+' · '+c.summary,href:c.route==='manual'?'manual/'+c.guide:c.route})),...catalog.guides.filter(g=>(g.title+g.summary).toLowerCase().includes(q)).map(g=>({title:g.title,desc:'图文手册 · '+g.kicker,href:'manual/'+g.id})),...catalog.sources.filter(s=>s.path.toLowerCase().includes(q)).map(s=>({title:s.name,desc:s.path,source:s.id}))].slice(0,40);$('search-results').innerHTML=results.map(x=>`<button class="search-result" ${x.source?`data-search-source="${x.source}"`:`data-search-route="${x.href}"`}><strong>${esc(x.title)}</strong><small>${esc(x.desc)}</small></button>`).join('')||empty('未找到匹配内容','试试手柄、数据、训练、PICO或源文件名。');}
+  async function refresh(force=false){
+    if(document.hidden&&!force)return;
+    if(pollBusy&&!force)return pollBusy.done;
+    pollBusy?.controller.abort();
+    const request={controller:new AbortController()};
+    pollBusy=request;
+    request.done=readStatus(request);
+    try{await request.done;}finally{if(pollBusy===request)pollBusy=null;}
+  }
+  async function readStatus(request){
+    const timer=setTimeout(()=>request.controller.abort(),3500);
+    try{
+      const compact=!['overview','devices','learning'].includes(route);
+      const next=await api('/api/platform/status'+(compact?'?compact=true':''),undefined,false,request.controller.signal);
+      if(pollBusy!==request)return;
+      status=next;
+    }catch{
+      if(pollBusy!==request)return;
+      status={upstream_connected:false,runtime:{}};
+    }finally{clearTimeout(timer);}
+    updateStatusUI();
+  }
   function experimentOutput(x){return `<div class="notice">${esc(x.note)}</div><h3>${esc(x.name)} <span class="tag">未执行</span></h3><pre class="code">${esc(x.command)}</pre><button class="button compact" data-copy-experiment="${x.id}">复制命令</button>`;}
   async function setQuality(blob){if(blob.size>8000000)throw new Error('图片需小于8MB');qualityBlob=blob;const img=$('quality-preview');if(img.dataset.objectUrl)URL.revokeObjectURL(img.dataset.objectUrl);const url=URL.createObjectURL(blob);img.dataset.objectUrl=url;img.src=url;img.hidden=false;$('quality-analyze').disabled=false;$('quality-result').innerHTML='<p class="subtle">画面已就绪，点击检查画面质量。</p>';}
   async function clicked(e){
     const b=e.target.closest('button,a,[data-zoom]');if(!b)return;
     if(b.dataset.guide){location.hash='manual/'+b.dataset.guide;return;}
+    if(b.dataset.archive){await openSource(b.dataset.archive,true);return;}
     if(b.dataset.source){await openSource(b.dataset.source);return;}
     if(b.dataset.close){$(b.dataset.close).close();return;}
     if(b.dataset.runtime){mountRuntime(b.dataset.runtime);return;}
@@ -213,9 +287,10 @@ const Studio = (() => {
     const id=b.id;
     if(b.classList.contains('skip')){e.preventDefault();$('workspace').focus();return;}
     if(id==='search-open'){$('search-dialog').showModal();$('search-input').focus();search('');}
-    if(id==='menu-toggle')$('sidebar').classList.toggle('open');
+    if(id==='menu-toggle')b.setAttribute('aria-expanded',String($('sidebar').classList.toggle('open')));
+    if(id==='check-stop')await StudioDesk.checkStop(api);
     if(id==='source-copy')await action(b,async()=>{await navigator.clipboard.writeText(sourceRaw);toast('已复制原文');});
-    if(id==='global-pause')await action(b,async()=>{await api('/api/original/pause',{});await refresh();toast('已暂停动作，接管保留');});
+    if(id==='global-pause')await StudioDesk.stop(status,api,()=>refresh(true));
     if(id==='read-limits')await action(b,async()=>{await api('/api/calibration/read',{});await refresh();toast('设备寄存器快照已读取；未扩大行程');});
     if(id==='torque-on'||id==='torque-off')await action(b,async()=>{await api('/api/torque',{enabled:id==='torque-on',scope:$('torque-scope').value,port:$('torque-port').value,id:Number($('torque-id').value)});await refresh();toast('扭矩指令已完成，请核对实测回读');});
     if(id==='record-stop')await action(b,async()=>{await api('/api/platform/recordings/stop',{});library=await api('/api/platform/library');renderLibrary();await refresh();toast('状态轨迹已保存');});
@@ -236,6 +311,10 @@ const Studio = (() => {
     });
   }
   function wire(){
+    window.addEventListener('message',event=>{
+      if(event.origin!==location.origin||event.source!==$('teleop-frame').contentWindow)return;
+      if(event.data?.type==='studio-control')StudioDesk.update(status);
+    });
     document.addEventListener('click',e=>clicked(e).catch(err=>toast(err.message,true)));document.addEventListener('submit',submitted);
     document.addEventListener('input',e=>{if(e.target.id==='search-input')search(e.target.value);if(e.target.id==='source-filter')$('source-index').innerHTML=sourceIndex(e.target.value);if(e.target.id==='timeline'){playing=false;playerFrame=Number(e.target.value);renderFrame();$('play-toggle').textContent='▶ 播放回看';}});
     document.addEventListener('change',e=>{if(e.target.id==='torque-confirm')updateStatusUI();if(e.target.id==='quality-file'&&e.target.files[0])setQuality(e.target.files[0]).catch(e=>toast(e.message,true));});
@@ -243,11 +322,25 @@ const Studio = (() => {
     document.addEventListener('pointerdown',e=>{const b=e.target.closest('[data-hold]');if(!b)return;e.preventDefault();cancelDemo();hold=b.dataset.hold;b.classList.add('pressed');b.setPointerCapture?.(e.pointerId);holdTick();});
     document.addEventListener('pointerup',stopHold);document.addEventListener('pointercancel',stopHold);window.addEventListener('blur',stopHold);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopHold();});
     document.addEventListener('keydown',e=>{const b=e.target.closest('[data-hold]');if(!b||![' ','Enter'].includes(e.key)||e.repeat)return;e.preventDefault();cancelDemo();hold=b.dataset.hold;b.classList.add('pressed');holdTick();});document.addEventListener('keyup',e=>{if([' ','Enter'].includes(e.key))stopHold();});
-    window.addEventListener('hashchange',navigate);setInterval(holdTick,90);setInterval(refresh,1500);setInterval(controlHeartbeat,600);
+    document.addEventListener('pointerdown',event=>{
+      if(!event.target.closest('#sidebar,#menu-toggle')){
+        $('sidebar').classList.remove('open');$('menu-toggle').setAttribute('aria-expanded','false');
+      }
+    });
+    document.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&$('sidebar').classList.contains('open')){
+        $('sidebar').classList.remove('open');$('menu-toggle').setAttribute('aria-expanded','false');$('menu-toggle').focus();
+      }
+    });
+    $('global-pause').addEventListener('pointerdown',event=>event.preventDefault());
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+    window.addEventListener('hashchange',()=>{navigate();refresh(true);});
+    setInterval(holdTick,90);setInterval(refresh,1500);
+
   }
   async function init(){
-    $('navigation').innerHTML=pages.map(([id,t,n])=>`<a href="#${id}">${StudioVisuals.icon(id)}<span>${t}</span><small>${n}</small></a>`).join('');
-    try{catalog=await api('/api/platform/catalog');wire();await refresh();await navigate();}catch(e){$('page').innerHTML=`<div class="error-box">工作台加载失败：${esc(e.message)}<p>请确认8770平台服务已启动，然后刷新页面。</p></div>`;}
+    StudioDesk.navigation();
+    try{catalog=await api('/api/platform/catalog');wire();route=location.hash.slice(1).split('/')[0]||'home';await refresh();await navigate();}catch(e){$('page').innerHTML=`<div class="error-box">工作台加载失败：${esc(e.message)}<p>请确认8770平台服务已启动，然后刷新页面。</p></div>`;}
   }
   return {init,esc,markdown,sessionInfo,sandboxInput,deviceConnections,heartbeatAllowed};
 })();

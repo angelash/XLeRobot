@@ -139,6 +139,13 @@
   $('gallery-refresh').addEventListener('click',loadArchives);$('space-save').addEventListener('click',async()=>{try{await saveObservation(ids.find(d=>view[d]?.meta?.rgbd)||'android');}catch(e){$('gallery-message').textContent=e.message;}});
   $('space-view').addEventListener('space-error',e=>{$('space-empty').hidden=false;$('space-empty').textContent=e.detail;});
   setInterval(()=>{for(const device of ids)if(view[device]&&Date.now()>=view[device].expiresAt)waitFrame(device);if($('space-source').value==='live'&&spaceLiveExpiresAt&&Date.now()>=spaceLiveExpiresAt){spaceViewer?.empty();spaceLiveExpiresAt=0;$('space-empty').hidden=false;$('space-empty').textContent='等待新的深度帧';}},100);
-  document.addEventListener('visibilitychange',()=>{visible=!document.hidden;if(!visible)ids.forEach(hide);else poll();});
+  function syncPanel(){
+    visible=!document.hidden&&!window.frameElement?.closest('[hidden]');
+    if(!visible)ids.forEach(hide);else poll();
+  }
+  document.addEventListener('visibilitychange',syncPanel);
+  window.addEventListener('message',event=>{
+    if(event.origin===location.origin&&event.source===window.parent&&event.data?.type==='studio-page')syncPanel();
+  });
   window.addEventListener('pagehide',()=>ids.forEach(hide));poll().then(loadArchives);setInterval(poll,400);
 })();

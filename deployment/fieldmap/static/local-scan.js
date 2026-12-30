@@ -10,7 +10,7 @@
   if(!host.isConnected)document.querySelector('.intro')?.after(host);
   const find=id=>host.querySelector('#'+id);let version=0,busy=false;
   async function poll(){
-    if(document.hidden)return;
+    if(!window.SpacePanels.active('scan'))return;
     const current=++version;
     try{
       const [response,autoResponse,calResponse]=await Promise.all([fetch(api+'/status',{signal:AbortSignal.timeout(5000)}),fetch('/api/platform/fieldmap/autonomy/status',{signal:AbortSignal.timeout(5000)}),fetch('/api/platform/fieldmap/turn-calibration/status',{signal:AbortSignal.timeout(5000)})]);
@@ -52,5 +52,5 @@
     }catch(error){find('local-scan-phase').textContent=error.message;}
     finally{busy=false;poll();}
   });
-  poll();setInterval(poll,1500);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+  window.SpacePanels.on('scan',poll);setInterval(poll,1500);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
 })();
