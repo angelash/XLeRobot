@@ -19,6 +19,7 @@ def recovery_rig(tmp_path):
     job = app.state.fieldmap_autonomy
     scan = job.scan
     rig = Rig()
+    rig.wheel_speed = 0
     incident = 'a'*32
     (job.root / incident).mkdir()
     job.state.update(id=incident, phase='latched_stop', hard_hold='uncommanded_pose_change',
@@ -35,6 +36,8 @@ def recovery_rig(tmp_path):
                 wheel = port['port'] == 'COM4' and motor['id'] in (9, 10)
                 motor.update(speed=0, goal_velocity=0, torque=0, status=0, mode=int(wheel),
                              model=777, temperature=30, voltage=11.9)
+                if wheel and motor['id'] == 10:
+                    motor['speed'] = rig.wheel_speed
         return state
 
     async def api(path, body=None, timeout=4):
@@ -59,6 +62,9 @@ def recovery_rig(tmp_path):
 def test_stationary_release_consumed_once_preserves_incident_and_motor_gate(tmp_path):
     async def exercise():
         job, rig, client, review = recovery_rig(tmp_path)
+        # Sign bit + 50 was observed with zero goal, torque off and a stable
+        # encoder window. Validate the same window everywhere, including frames.
+        rig.wheel_speed = 0x8032
         old = {p: p.read_bytes() for p in (job.root/'latest.json', job.root/job.state['id']/'result.json')}
         async with client:
             response = await client.post(API+'/autonomy/recover', json=review)
@@ -90,7 +96,7 @@ def test_stationary_release_consumed_once_preserves_incident_and_motor_gate(tmp_
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('case', ['stop', 'restart', 'expiry', 'pose', 'takeover', 'mission', 'during_capture'])
+@pytest.mark.parametrize('case', ['stop', 'restart', 'expiry', 'pose', 'takeover', 'mission', 'during_capture', 'speed'])
 def test_stale_or_interrupted_stationary_review_never_drives(tmp_path, case):
     async def exercise():
         job, rig, client, review = recovery_rig(tmp_path)
@@ -112,6 +118,8 @@ def test_stale_or_interrupted_stationary_review_never_drives(tmp_path, case):
                 rig.pos['COM4:9'] += 5
             if case == 'takeover':
                 rig.active = True
+            if case == 'speed':
+                rig.wheel_speed = 0x8033
             if case == 'mission':
                 job.exploration.start('a different authorized session', True)
             if case == 'during_capture':

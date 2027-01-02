@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 
-from deployment.grasp.recovery import hardware_readiness
+from deployment.grasp.recovery import hardware_readiness, wheel_observation
 from .autonomy import anchor, anchor_delta, changed_anchor, decision, replace_json
 from .local_scan import readiness_issues
 from .store import stamp
@@ -70,19 +70,20 @@ class StationaryRecovery:
                 or job.scan.state.get('review_required') or job.scan.busy()):
             raise ValueError('任务、停止代次或执行状态变化，不能继续驻点观察')
 
-    def _verify_pose(self, state, reference):
+    def _verify_pose(self, state, reference, health):
         self._check(reference)
-        health = hardware_readiness(state)
-        motors = [m for p in state['ports'] if p['port'] == 'COM4' for m in p['motors'] if m['id'] in (9, 10)]
-        if (not health['telemetry_ready'] or len(motors) != 2
-                or any(m['torque'] or m['goal_velocity'] for m in motors)
-                or state.get('joint_faults') or state.get('service_blocked')
-                or not state.get('hardware_owner', {}).get('telemetry_fresh')
-                or state.get('manual_calibration', {}).get('active')
+        if not health['telemetry_ready'] or not health['stationary_base_verified']:
+            issues = health['issues'] or ['parking_window_not_yet_verified']
+            raise ValueError('驻点停车复核未通过，' + ','.join(issues))
+        if not state.get('hardware_owner', {}).get('telemetry_fresh'):
+            raise ValueError('硬件遥测已过期')
+        if state.get('joint_faults') or state.get('service_blocked'):
+            raise ValueError('关节故障或服务检修保护生效')
+        if (state.get('manual_calibration', {}).get('active')
                 or state.get('operator', {}).get('active') or state['web_control']['active']
                 or state['controller']['controller'] != 'offline' or state['agent_run']['running']
                 or state.get('limit_selftest', {}).get('running')):
-            raise ValueError('当前遥测、轮组或控制权不满足停车观察条件')
+            raise ValueError('检测到接管或其他控制任务')
         pose = fixed_pose(state)
         previous = reference.setdefault('anchor', pose)
         changed = changed_anchor(previous, pose)
@@ -92,9 +93,8 @@ class StationaryRecovery:
 
     async def _parked(self, reference):
         state, rows, health = await self.job.scan.parking_readback()
-        self._verify_pose(state, reference)
-        if not health['stationary_base_verified']:
-            raise ValueError('双轮停车窗未通过')
+        self._verify_pose(state, reference, health)
+        reference['window'] = rows
         self.report['parking'].append({'at': state['updated_at'], 'samples': len(rows),
                                        'wheels': rows[-1]['wheels'], 'issues': readiness_issues(health)})
 
@@ -103,9 +103,18 @@ class StationaryRecovery:
         while time.monotonic() < until:
             self._check(reference)
             obs = await self.job.inputs()
-            self._verify_pose(obs['state'], reference)
             if obs.get('hard_stop'):
                 raise ValueError(obs['hard_stop'])
+            # Extend the verified window with each distinct hardware sample.
+            # Never infer wheel motion or parking from one raw speed register.
+            row = wheel_observation(obs['state'])
+            previous_rows = reference['window']
+            if row['at'] is None or row['at'] < previous_rows[-1]['at']:
+                raise ValueError('驻点遥测时间缺失或倒退')
+            rows = [r for r in previous_rows if 0 < row['at'] - r['at'] <= 2.5] + [row]
+            health = hardware_readiness(obs['state'], parked_history=rows)
+            self._verify_pose(obs['state'], reference, health)
+            reference['window'] = rows
             previous = reference.get('frames', {})
             frames = self.job.scan.frames
             if (obs['sources_fresh'] and set(frames) == {0, 1, 2}
