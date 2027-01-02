@@ -1,4 +1,5 @@
 import hashlib,json,time
+import threading
 from pathlib import Path
 from io import BytesIO
 from dataclasses import replace
@@ -15,6 +16,46 @@ from deployment.phone_vision.test_evidence import frame
 def state(a,b,pid=1):
     return {'server_pid':pid,'updated_at':'fresh-test','ports':[{'port':'COM4','motors':[{'id':9,'position':a},{'id':10,'position':b}]}],
             'controller':{'controller':'online'},'web_control':{'active':True,'actions':['base.forward'],'seq':3}}
+
+
+def test_archive_counts_do_not_delay_status_or_reparse_unchanged_runs(tmp_path, monkeypatch):
+    clock = [10.]
+    root = tmp_path / 'journal'
+    journal = SpatialJournal(root, Survey(tmp_path / 'map'), lambda: None, clock=lambda: clock[0])
+    first = root / 'one' / 'run.json'
+    second = root / 'two' / 'run.json'
+    for path in (first, second):
+        path.parent.mkdir(parents=True)
+        atomic_json(path, {'samples': 3, 'photos': [1, 2]})
+    proceed = threading.Event()
+    read = Path.read_text
+    reads = []
+
+    def tracked(path, *args, **kwargs):
+        if path.name == 'run.json':
+            reads.append(path)
+            assert proceed.wait(5)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', tracked)
+    try:
+        for _ in range(3):
+            current = journal.status(background=True)
+            assert current['totals_pending'] and not current['enabled']
+            assert 'retained_runs' not in current
+    finally:
+        proceed.set()
+    assert journal.status()['retained_images'] == 4
+    assert len(reads) == 2
+    clock[0] += 6
+    atomic_json(first, {'samples': 12, 'photos': []})
+    changed = journal.status()
+    assert changed['retained_samples'] == 15 and changed['retained_images'] == 2
+    assert len(reads) == 3 and reads[-1] == first
+    clock[0] += 6
+    first.write_text('{', encoding='utf8')
+    assert journal.status()['unreadable_runs'] == 1
+    journal.close()
 
 
 def test_exact_inputs_and_encoder_outcomes_survive_restart_and_import(tmp_path):

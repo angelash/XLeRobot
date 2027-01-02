@@ -28,27 +28,67 @@ class SpatialJournal:
         self.error=None;self.dropped=0;self.sample_count=0;self.images=0;self.depth_captures=0
         self.last_frame={};self.last_event=None;self.event_pid=None;self.last_event_poll=0.;self.settings_path=self.root/'settings.json'
         self.totals_at=0.;self.totals={}
+        self._totals_lock = threading.Lock()
+        self._totals_worker = None
+        self._run_counts = {}
+        self._totals_error = None
 
     def enabled(self):
         return json.loads(self.settings_path.read_text('utf8')).get('enabled') is True if self.settings_path.exists() else False
 
-    def configure(self,enabled):
+    def configure(self,enabled,*,background=False):
         if type(enabled)is not bool:raise ValueError('需要明确启用或暂停记录')
         self.root.mkdir(parents=True,exist_ok=True);atomic_json(self.settings_path,{'enabled':enabled,'at':stamp(),'delete_existing':False})
-        return self.status()
+        return self.status(background=background)
 
-    def status(self):
-        if self.clock()-self.totals_at>5:
-            values=[]
-            for p in self.root.glob('*/run.json'):
-                try:values.append(json.loads(p.read_text('utf8')))
-                except (OSError,ValueError):continue
-            self.totals={'retained_runs':len(values),'retained_samples':sum(v.get('samples',0) for v in values),
-                         'retained_images':sum(len(v.get('photos',[])) for v in values),
-                         'retained_depth_frames':sum(v.get('depth_frames',0) for v in values),
-                         'retained_input_events':sum(v.get('input_events',0) for v in values)};self.totals_at=self.clock()
+    def _count_runs(self):
+        # Keep only counters, never whole photo/event lists. A single worker
+        # owns the cache and publishes one complete snapshot at a time.
+        counts = {}
+        unreadable = 0
+        try:
+            for path in self.root.glob('*/run.json'):
+                if self.stop_event.is_set():
+                    return
+                try:
+                    stat = path.stat()
+                    key = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                    saved = self._run_counts.get(path)
+                    if saved is not None and saved[0] == key:
+                        counts[path] = saved
+                        continue
+                    data = json.loads(path.read_text('utf8'))
+                    counts[path] = (key, int(data.get('samples', 0)), len(data.get('photos', [])),
+                                    int(data.get('depth_frames', 0)), int(data.get('input_events', 0)))
+                except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+                    unreadable += 1
+            result = {'retained_runs':len(counts), 'unreadable_runs':unreadable}
+            for i, name in enumerate(('samples','images','depth_frames','input_events'), 1):
+                result['retained_'+name] = sum(row[i] for row in counts.values())
+            self._run_counts = counts
+            with self._totals_lock:
+                self.totals = result
+                self._totals_error = None
+        except OSError as exc:
+            with self._totals_lock:
+                self._totals_error = str(exc)[:180]
+        finally:
+            with self._totals_lock:
+                self.totals_at = self.clock()
+
+    def status(self, *, background=False):
+        with self._totals_lock:
+            worker = self._totals_worker
+            if not worker or (not worker.is_alive() and self.clock() - self.totals_at > 5):
+                worker = threading.Thread(target=self._count_runs, name='spatial-journal-counts', daemon=True)
+                self._totals_worker = worker
+                worker.start()
+        if not background:
+            worker.join()
+        with self._totals_lock:
+            totals = dict(self.totals, totals_pending=worker.is_alive(), totals_error=self._totals_error)
         return {'enabled':self.enabled(),'running':bool(self.thread and self.thread.is_alive()),
-                **self.totals,
+                **totals,
                 'sample_interval_s':.5,'sample_count':self.sample_count,'image_count':self.images,
                 'depth_capture_count':self.depth_captures,'dropped_input_events':self.dropped,
                 'last_sample_at':self.previous.get('at') if self.previous else None,
@@ -65,6 +105,7 @@ class SpatialJournal:
     def close(self):
         self.stop_event.set()
         if self.thread:self.thread.join(timeout=5)
+        if self._totals_worker:self._totals_worker.join(timeout=1)
 
     def accepted_input(self,path,body,result):
         """Nonblocking sanitized command receipt. Control response never waits on disk."""

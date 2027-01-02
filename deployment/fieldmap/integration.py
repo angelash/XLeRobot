@@ -247,14 +247,17 @@ def install(app, *, data_dir, allowed_origins=None, history_evidence_root=None,
         except (ValueError,KeyError) as exc:raise HTTPException(404,str(exc)) from None
 
     @router.get('/journal/status')
-    def journal_status():return journal.status()
+    def journal_status(background: bool = False):
+        return journal.status(background=background)
 
     @router.post('/journal/configure')
     async def journal_configure(request:Request):
         value=await body(request)
         if set(value)!={'enabled'}:raise HTTPException(422,'需要明确记录状态')
         try:
-            journal.configure(value['enabled']);journal.start();return journal.status()
+            journal.configure(value['enabled'], background=True)
+            journal.start()
+            return journal.status(background=True)
         except ValueError as exc:raise HTTPException(422,str(exc)) from None
 
     @router.post('/checkpoint')
