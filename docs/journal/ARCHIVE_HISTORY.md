@@ -47,3 +47,11 @@
 - [E 盘核验回执](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/verification.json) · [G 盘核验回执](/G:/RobotBackups/2027-01-02/XLeRobot-Studio/verification.json)
 - [三路实机头部诊断](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/01-Head-Check-20270102.mp4) · [车载网页实录](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/02-Studio-8770-20270102.mp4)
 - 同目录 `evidence-20270102.zip` 保存原始诊断、对应 Studio 两段录制、逐拍回读、浏览器取证和版本回执。第一段含右夹爪单次电压异常导致的中断。第二段为重新检查后的独立回调。两段之间的检查时间已剪去。地图与三维为旧记录回看。
+
+## 20270102 自主启动与驻点建图
+
+本批在两处独立目录各保存 5 个文件、10,834,288 字节。两份 `verification.json` 的 SHA-256 均为 `179b953071420925522114a885729f5a878560960e0b13f5db402cbc2a10dfbc`。双盘逐文件核验，并读回 `evidence-20270102-stationary.zip` 内部 38 项、嵌套的原始采集 121 项、观察图 7 项、软件回放 1 项和网页增量 3 项。
+
+- [E 盘核验回执](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/verification.json) · [G 盘核验回执](/G:/RobotBackups/2027-01-02/XLeRobot-StationaryMap-01/verification.json)
+- [现场三路照片和 Studio 录屏](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/01-stationary-20270102.mp4) · [驻点图与照片标注](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/station-map-20270102.png)
+- [合成办公室规划回放](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/02-synthetic-replay-20270102.mp4) 使用车载隔离演算结果。现场自主启动被原停止锁拒绝，实际行驶与转向均为 0 次。
