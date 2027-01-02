@@ -95,14 +95,22 @@ const StudioDesk = (() => {
       if(live&&performance.now()>=expiry){blank('画面过期，等待新帧');return;}
       age.textContent=live?'实时 · '+Math.round(elapsed)+' ms 前收到':'快照 · '+Math.floor(elapsed/1000)+' 秒前收到';
     }
-    async function frame(){
+    async function frame(attempt=0){
       const generation=sequence;
       if(document.hidden)return;
       const request=performance.now();
-      abort=new AbortController();
-      const timeout=setTimeout(()=>abort.abort(),2500);
+      const controller=new AbortController();
+      abort=controller;
+      const timeout=setTimeout(()=>controller.abort(),2500);
+      let warming=false;
       try{
-        const response=await fetch(`/api/platform/camera/${camera}/live`,{cache:'no-store',signal:abort.signal});
+        const response=await fetch(`/api/platform/camera/${camera}/live`,{cache:'no-store',signal:controller.signal});
+        if(response.status===409&&!live&&attempt<6){
+          // The first GET leases the existing collector. Keep demand alive
+          // until it publishes, then stop fetching in snapshot mode.
+          warming=true;
+          return;
+        }
         if(!response.ok)throw Error();
         const ttl=Number(response.headers.get('X-Frame-Ttl-Ms'));
         const url=URL.createObjectURL(await response.blob());
@@ -119,7 +127,12 @@ const StudioDesk = (() => {
         if(generation===sequence)blank('暂无新画面 · 点击镜头重试');
       }finally{
         clearTimeout(timeout);
-        if(live&&generation===sequence&&!document.hidden)timer=setTimeout(frame,currentUrl?130:1100);
+        if(generation===sequence&&!document.hidden){
+          if(warming){
+            blank('相机启动中，等待首帧…');
+            timer=setTimeout(()=>frame(attempt+1),Math.min(650+attempt*400,1500));
+          }else if(live)timer=setTimeout(frame,currentUrl?130:1100);
+        }
       }
     }
     function restart(){
