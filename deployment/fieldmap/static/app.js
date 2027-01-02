@@ -19,6 +19,7 @@ function rectPoints(x,y,w,h){return [[x-w/2,y-h/2],[x+w/2,y-h/2],[x+w/2,y+h/2],[
 function drawMap(){
   drawContext();
   if(extension.render?.({data,selected,depth,zoom,hidden,kind,selectFeature}))return;
+  if(!data)return;
   drawEnvironment($('map'));
   $('mapEmpty').hidden=Boolean(data.features?.length);
 }
@@ -44,7 +45,7 @@ function drawFeature(parent,f){const k=kind(f);if(hidden.has(k))return;const g=e
 }
 function imageURL(name){return '/fieldmap/images/'+encodeURIComponent(name)+'?snapshot='+encodeURIComponent(data.snapshot_id||'current');}
 function drawPhoto(){
-  if(extension.photo?.())return;
+  if(!data||extension.photo?.())return;
   const o=data.observations.find(v=>v.id===observation);const svg=$('photo');svg.replaceChildren();$('photoEmpty').hidden=Boolean(o);$('photoLink').hidden=!o;if(!o)return;
   svg.setAttribute('viewBox',`0 0 ${o.width||640} ${o.height||480}`);text('photoName',o.label);text('photoBearing',o.bearing_deg===null||o.bearing_deg===undefined?'相机方位未标定':`${o.bearing_estimated?'约':'相对初始车头 '}${o.bearing_deg>0?'+':''}${Math.round(o.bearing_deg)}°`);text('photoTime',at(o.captured_at));$('photoLink').href=imageURL(o.image);text('photoNote',o.note||'实际抓拍；相对方位来自关节读数，距离未测量。');
   drawObservation(svg,o);
@@ -114,7 +115,27 @@ function selectFeature(id){selected=id;reviewDirty=false;const f=data.features.f
 function drawDetail(){const f=data.features.find(v=>v.id===selected);$('reviewForm').hidden=!f||data.readonly;const facts=$('detailFacts');facts.replaceChildren();$('reviewAssessment').hidden=true;if(!f){text('detailTitle','这张照片暂无物品标记');text('detailDescription','可继续查看其他视角，或从地图选择物品核对。');text('saveMessage','');return;}const review=data.review.items[f.id];if(review){$('reviewAssessment').hidden=false;text('reviewAssessment',`已保存复核：${labels[review.kind]||review.kind} · ${review.confirmed?'已现场核对':'待核对'}${review.note?' · '+review.note:''}`);}text('detailTitle',f.name);text('detailDescription',f.description);[labels[kind(f)],f.confidence==='high'?'物体识别较明确':f.confidence==='medium'?'需现场确认':'未知区域','位置仅为示意',`${(f.evidence||[]).length} 处照片依据`].forEach(t=>facts.append(node('span','fact',t)));$('reviewKind').value=review?.kind||f.kind;$('reviewNote').value=review?.note||'';$('reviewConfirmed').checked=review?.confirmed||false;text('saveMessage',data.readonly?'历史快照只读 · 复核仍按原地图保存':review?'最近复核：'+at(review.at):'');}
 function render(){text('summary',data.summary||'观察结果等待复核。');text('surveyNumber',data.number||'01');text('mapLimit',data.map_limit||'示意地图尚未测量距离。可见地面不等于已经验证可通行。');text('dataSource',`最近补图 ${at(data.updated_at||data.created_at)} · ${data.method||'实际相机证据'}`);const details=$('scanDetails');details.replaceChildren();for(const t of data.scan?.notes||['扫描尚未开始。'])details.append(node('p','',t));if(!observation||!data.observations.some(o=>o.id===observation))observation=data.default_observation||data.observations[0]?.id;selected=photoFeature()?.id;drawStrip();drawMap();drawPhoto();drawList();drawDetail();}
 let loadVersion=0;
-async function load(snapshot='current'){const version=++loadVersion;try{const value=await request('/api/map?snapshot='+encodeURIComponent(snapshot));if(version!==loadVersion)return;data=value;observation=null;contextKey='';render();}catch(e){showNotice('地图读取失败：'+(e.name==='AbortError'?'连接超时':e.message));}}
+async function load(snapshot='current'){
+  const version=++loadVersion;
+  let value;
+  try{
+    value=await request('/api/map?snapshot='+encodeURIComponent(snapshot));
+  }catch(e){
+    if(version!==loadVersion)return;
+    const failure='地图读取失败，'+(e.name==='AbortError'?'连接超时':e.message);
+    showNotice(failure);
+    text('contextSnapshotState',data?`${failure}，仍显示上一份地图`:failure);
+    $('snapshotSelect').value=data?.snapshot_id||'';
+    return false;
+  }
+  if(version!==loadVersion)return;
+  data=value;
+  observation=null;
+  contextKey='';
+  $('snapshotSelect').value=snapshot;
+  render();
+  return true;
+}
 async function poll(){try{if(!window.SpacePanels.active())return;const s=await request('/api/status');text('liveBadge',s.online?'车载服务在线':'车载服务未响应');$('liveBadge').classList.toggle('error',!s.online);text('motors',`${s.motor_count||0} / 16`);$('motorDot').classList.toggle('ok',s.motor_count===16);text('wheels',s.wheels_stopped===true?'已停稳':s.wheel_drive_disabled?'驱动力已关闭':s.wheels_stopped===false?'运动或状态待确认':'无法确认');text('pad',s.gamepad?'已连接':'未连接 · 非必需');text('voltage',s.voltage?`${s.voltage[0].toFixed(1)}–${s.voltage[1].toFixed(1)} V`:'—');text('temperature',s.temperature_max===null||s.temperature_max===undefined?'—':`${s.temperature_max} °C`);text('statusTime',`遥测 ${at(s.sample_at||s.at)}`);if(s.error)showNotice('控制服务状态：'+s.error);else if(!saving)showNotice('');}catch(e){text('liveBadge','连接超时');$('liveBadge').classList.add('error');text('wheels','无法确认');showNotice('实时状态暂时不可用，当前显示的是此前保存的地图。');}finally{setTimeout(poll,3500);}}
 $('flatView').addEventListener('click',()=>{depth=false;$('flatView').setAttribute('aria-pressed','true');$('depthView').setAttribute('aria-pressed','false');if(data)drawMap();});$('depthView').addEventListener('click',()=>{depth=true;$('depthView').setAttribute('aria-pressed','true');$('flatView').setAttribute('aria-pressed','false');if(data)drawMap();});
 $('resetView').addEventListener('click',()=>{zoom=1;extension.reset?.();if(data)drawMap();});$('zoomIn').addEventListener('click',()=>{if(extension.scale?.(1.2))return;zoom=Math.min(1.7,zoom+.15);if(data)drawMap();});$('zoomOut').addEventListener('click',()=>{if(extension.scale?.(1/1.2))return;zoom=Math.max(.6,zoom-.15);if(data)drawMap();});
@@ -127,6 +148,6 @@ function drawBody(profile, preview){const svg=$('bodyDiagram');svg.replaceChildr
 let bodyProfile=null;
 async function previewBody(){try{if(!bodyProfile)bodyProfile=await request('/api/body');const preview=await request('/api/body/plan',{posture:'folded',forward_m:Number($('bodyForward').value)/100,turn_deg:Number($('bodyTurn').value)});text('bodySummary',`收臂暂定外框 80 × 60 cm · 完整转身约需轴心周围 ${Math.round(bodyProfile.full_turn_radius_m*100)} cm 半径`);text('bodyResult','已计算整车中途扫掠；现场间距仍待观察确认，不自动放行动作。');drawBody(bodyProfile,preview);}catch(e){text('bodyResult','包络预览不可用：'+(e.name==='AbortError'?'连接超时':e.message));}}
 $('bodyForm').addEventListener('submit',e=>{e.preventDefault();previewBody();});
-load();poll();previewBody();
+poll();previewBody();
 
 export const environment={get data(){return data;},get canRefresh(){return !reviewDirty&&!saving;},drawMap,drawPhoto,drawStrip,load,render,selectFeature};

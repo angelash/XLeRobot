@@ -109,7 +109,12 @@ function eventList(){const host=$('eventList');host.replaceChildren();for(const 
 async function loadRange({runs=true}={}){
   if(!S.range)return;pause();queryAbort?.abort();photoAbort?.abort();albumAbort?.abort();++S.photoVersion;
   queryAbort=new AbortController();const version=++S.queryVersion;message('正在读取历史……');$('rangeForm').setAttribute('aria-busy','true');
-  S.result=null;S.nearest={};S.album=[];$('observationStrip').replaceChildren();$('nearestCameras').replaceChildren();if(S.mode==='history')showPhoto(null);
+  S.result=null;S.nearest={};S.album=[];$('nearestCameras').replaceChildren();
+  // History can finish indexing while the same strip is showing a survey.
+  if(S.mode==='history'){
+    $('observationStrip').replaceChildren();
+    showPhoto(null);
+  }
   $('morePhotos').hidden=true;$('historyStats').textContent='正在读取所选范围……';eventList();detail();environment.drawMap();
   try{
     const result=await get('history/query?'+params(),queryAbort.signal);if(version!==S.queryVersion)return;
@@ -256,19 +261,46 @@ $('refreshIndex').addEventListener('click',async()=>{try{const r=await fetch('/a
 $('latestRange').addEventListener('click',()=>{const latest=S.status?.latest_motion_ms||S.status?.end_ms;if(latest)range(Math.max(S.status.start_ms,latest-2*3600000),latest+1000);});
 $('allRange').addEventListener('click',()=>{if(S.status?.end_ms)range(S.status.start_ms,S.status.end_ms+1000);});
 $('todayRange').addEventListener('click',()=>{const d=new Date();d.setHours(0,0,0,0);range(d.valueOf(),d.valueOf()+86400000-1);});
-$('snapshotSelect').addEventListener('change',()=>{sceneKey='';environment.load($('snapshotSelect').value);});
+function planSnapshot(){
+  const match=/^#fieldmap\/plan(?:\/([a-f0-9]{32}))?$/.exec(window.parent.location.hash);
+  return match ? match[1]||'current' : null;
+}
+let planSelection=planSnapshot()||'current';
+environment.load(planSelection);
+$('snapshotSelect').addEventListener('change',async()=>{
+  const snapshot=$('snapshotSelect').value;
+  const route=window.parent.location.hash;
+  sceneKey='';
+  planSelection=snapshot;
+  const loaded=await environment.load(snapshot);
+  if(!loaded)return;
+  if(route!==window.parent.location.hash||!planSnapshot())return;
+  const path=snapshot==='current'?'#fieldmap/plan':`#fieldmap/plan/${snapshot}`;
+  window.parent.history.replaceState(window.parent.history.state,'',path);
+});
 async function init(){
   // Keep scrubbing adjacent to the scene on a small laptop, with details below.
   const eventReview=document.querySelector('.event-review'),workspace=document.querySelector('.workspace');
   workspace.before($('timelinePanel'));workspace.after(eventReview);eventReview.classList.add('event-review-panel');
   $('timeZone').textContent=`时间：${Intl.DateTimeFormat().resolvedOptions().timeZone}（本机时区）`;
   mode('history');await refreshStatus();
-  try{const result=await get('snapshots');$('snapshotSelect').replaceChildren(...result.items.map(s=>new Option(`${s.readonly?'历史':'当前'} · ${s.title}${s.at?' · '+date(new Date(s.at).valueOf()):''}`,s.id)));}catch(e){message('地图快照目录读取失败：'+e.message);}
+  try{
+    const result=await get('snapshots');
+    const select=$('snapshotSelect');
+    select.replaceChildren(...result.items.map(s=>new Option(`${s.readonly?'历史':'当前'} · ${s.title}${s.at?' · '+date(new Date(s.at).valueOf()):''}`,s.id)));
+    select.value=environment.data?.snapshot_id||planSelection;
+  }catch(e){message('地图快照目录读取失败：'+e.message);}
   setInterval(()=>{if(window.SpacePanels.active('history','plan'))refreshStatus();},10000);
 }
 let initialized=false;
 window.SpacePanels.on('history','plan',()=>{
   if(!initialized){initialized=true;init();}
+  const snapshot=planSnapshot();
+  if(snapshot&&snapshot!==planSelection){
+    planSelection=snapshot;
+    sceneKey='';
+    environment.load(snapshot);
+  }
   const next=window.SpacePanels.current()==='plan'?'environment':'history';
   if(S.mode!==next)mode(next);
 });

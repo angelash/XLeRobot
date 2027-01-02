@@ -21,6 +21,29 @@ from deployment.fieldmap.store import atomic_json
 from deployment.fieldmap.test_history import fixture, START, jpeg
 
 
+def verify_plan_link(page, url):
+    """Open the embedded plan before map data arrives, just as Studio does."""
+    snapshot = hashlib.sha256(b'old.json').hexdigest()[:32]
+    page.route(url + '/fixture', lambda route: route.fulfill(
+        content_type='text/html', body='<iframe src="/fieldmap/view" width="1280" height="900"></iframe>'))
+    page.goto(f'{url}/fixture#fieldmap/plan/{snapshot}', wait_until='domcontentloaded')
+    frame = page.frame_locator('iframe')
+    select = frame.locator('#snapshotSelect')
+    expect(select).to_have_value(snapshot)
+    expect(frame.locator('#historyStats')).to_contain_text('2 平移 / 1 转向')
+    expect(frame.locator('#observationStrip .observation')).to_have_count(1)
+    expect(frame.locator('#map [data-feature]')).to_have_count(3)
+    expect(frame.locator('#photoLink')).to_have_attribute('href', f'/fieldmap/images/front.jpg?snapshot={snapshot}')
+    expect(frame.locator('#reviewForm')).to_be_hidden()
+    select.select_option('current')
+    expect(frame.locator('#reviewForm')).to_be_visible()
+    expect(page).to_have_url(f'{url}/fixture#fieldmap/plan')
+    select.select_option(snapshot)
+    expect(page).to_have_url(f'{url}/fixture#fieldmap/plan/{snapshot}')
+    page.reload(wait_until='domcontentloaded')
+    expect(frame.locator('#reviewAssessment')).to_contain_text('旧图复核')
+
+
 def main():
     out = REPO/'.local-deploy/history-3d-20261106/browser'
     out.mkdir(parents=True, exist_ok=True)
@@ -93,7 +116,10 @@ def main():
                 page.emulate_media(reduced_motion='reduce')
                 page.on('pageerror', lambda e: report['errors'].append(str(e)))
                 page.on('request', lambda r: report['motion_commands'].append(r.url) if r.method != 'GET' and not any(x in r.url for x in ('/body/plan', '/review', '/history/refresh')) else None)
-                page.goto(url+'/fieldmap/view', wait_until='networkidle')
+                verify_plan_link(page, url)
+                report['embedded_snapshot_link'] = True
+                # The standalone view polls live sources even after it is ready.
+                page.goto(url+'/fieldmap/view', wait_until='domcontentloaded')
                 expect(page.locator('#historyStats')).to_contain_text('2 平移 / 1 转向')
                 expect(page.locator('#bodyResult')).to_contain_text('已计算')
                 expect(page.locator('#observationStrip .album-photo')).to_have_count(2)
@@ -201,7 +227,7 @@ def main():
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
                 # The preference survives reload and still applies in 2D.
                 page.locator('#historyObstacleToggle').click()
-                page.reload(wait_until='networkidle')
+                page.reload(wait_until='domcontentloaded')
                 expect(page.locator('#historyObstacleToggle')).to_have_attribute('aria-pressed','false')
                 expect(page.locator('#map [data-history-feature]')).to_have_count(0)
                 expect(page.locator('#contextMap [data-feature]')).to_have_count(3)
