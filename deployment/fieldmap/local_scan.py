@@ -29,6 +29,16 @@ class SourceUnavailable(RuntimeError):
     """A source guard fired; never implies permission to replay an action."""
 
 
+def readiness_issues(health):
+    issues = list(health['issues'])
+    if not health['stationary_base_verified']:
+        issues.append('parking_window_not_yet_verified')
+    if health['telemetry_ready'] and not health['all_arm_torque']:
+        off = [key for key in health['torque_off'] if key not in ('COM4:9', 'COM4:10')]
+        issues.append('non_wheel_torque_off=' + ','.join(off))
+    return issues
+
+
 def head_path(origin, target, maximum=360):
     """Split before sending: the original servo API rejects oversized steps."""
     count=max(1, math.ceil(max(abs(target[k]-origin[k]) for k in target)/maximum))
@@ -101,8 +111,8 @@ class LocalScan:
         response=await self.client.request('GET' if body is None else 'POST',path,json=body,timeout=timeout)
         response.raise_for_status();return response.json()
 
-    async def parked(self):
-        # Reuse the exact existing complete stationary window and topology check.
+    async def parking_readback(self):
+        """Read a full stationary window. This alone never grants actuator access."""
         snapshots=[];until=time.monotonic()+2.5
         while True:
             state=await self.api('/api/status');snapshots.append(state)
@@ -112,8 +122,12 @@ class LocalScan:
             if (len(rows)>=3 and rows[-1]['at']-rows[0]['at']>=.6) or time.monotonic()>=until:break
             await asyncio.sleep(.12)
         health=hardware_readiness(state,parked_history=rows)
+        return state,rows,health
+
+    async def parked(self):
+        state,rows,health=await self.parking_readback()
         if not health['ready'] or not health['stationary_base_verified']:
-            raise RuntimeError('完整硬件／停车窗未通过：'+','.join(health['issues']))
+            raise RuntimeError('完整硬件／停车窗未通过：'+'；'.join(readiness_issues(health)))
         return state,rows,health
 
     def _latch(self):

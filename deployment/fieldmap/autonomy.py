@@ -17,6 +17,7 @@ import time
 import uuid
 
 from deployment.grasp.recovery import hardware_readiness, wheel_observation
+from .local_scan import readiness_issues
 from .store import stamp
 from .phone_source import phone_observation
 
@@ -112,7 +113,7 @@ class StudioInputs:
                   'body_footprint_not_measured','live_navigation_backend_not_connected']
         if p.get('calibration',{}).get('status')!='adopted':blockers.insert(0,'metric_ground_clearance_unvalidated')
         return dict(state=state,anchor=anchor(state),hardware_ready=health['ready'],
-                    hardware_issues=health['issues'] or ([] if health['ready'] else ['parking_window_not_yet_verified']),
+                    hardware_issues=readiness_issues(health),
                     sources_fresh=not source_issues,source_issues=source_issues,frames=frames,hard_stop=hard,
                     navigation_blockers=blockers,live_navigation_connected=False,
                     ownership=dict(limit_running=limits.get('running'),limit_current=current,

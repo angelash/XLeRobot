@@ -16,6 +16,22 @@
       const [response,autoResponse,calResponse]=await Promise.all([fetch(api+'/status',{signal:AbortSignal.timeout(5000)}),fetch('/api/platform/fieldmap/autonomy/status',{signal:AbortSignal.timeout(5000)}),fetch('/api/platform/fieldmap/turn-calibration/status',{signal:AbortSignal.timeout(5000)})]);
       if(!response.ok)throw Error('本地任务暂不可读');
       const s=await response.json();const a=autoResponse.ok?await autoResponse.json():null,c=calResponse.ok?await calResponse.json():null;if(current!==version)return;
+      const recovery=a?.stationary_recovery;
+      if(recovery&&!s.running&&!c?.running&&recovery.updated_at>=(s.started_at||'')&&recovery.updated_at>=(c?.started_at||'')){
+        const states={checking:'核对停车状态',authorized:'已允许一次驻点观察',observing:'采集中',
+          completed:'驻点观察完成',interrupted:'观察中断',rejected:'复核未通过',expired:'观察许可已失效'};
+        host.querySelector('h2').textContent='停车观察';
+        find('local-scan-phase').textContent=states[recovery.phase]||recovery.phase;
+        find('local-scan-progress').textContent=`${recovery.groups} 组三路照片`;
+        find('local-scan-stop').disabled=busy||!['checking','authorized','observing'].includes(recovery.phase);
+        find('local-scan-stop').textContent='停止驻点观察';
+        find('local-scan-note').textContent=['未下令位姿变化，运动锁仍在',
+          ['interrupted','rejected'].includes(recovery.phase)?recovery.note:'',
+          ...(recovery.navigation_blockers||[]).map(v=>reasons[v]||v)].filter(Boolean).join(' · ');
+        find('local-scan-record').hidden=false;
+        find('local-scan-record').href='/api/platform/fieldmap/autonomy/'+encodeURIComponent(recovery.id);
+        return;
+      }
       if(c?.id&&(c.running||(c.finished_at||c.started_at)>=(a?.finished_at||a?.started_at||''))&&(c.running||(c.finished_at||c.started_at)>=(s.started_at||''))){
         const labels={calibrating:'正反向转角采集',waiting_visibility:'等待关键视图恢复，保留校对任务',checking_rgbd:'停车核对RGB-D',checking_model:'检验未参与拟合的试验',completed:'本场转角校对通过',not_adopted:'校对未采纳，证据保留'};
         host.querySelector('h2').textContent='本地试验，自行校对。';

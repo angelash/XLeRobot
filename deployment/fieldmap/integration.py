@@ -91,8 +91,10 @@ def install(app, *, data_dir, allowed_origins=None, history_evidence_root=None,
     local_scan=LocalScan(Path(data_dir)/'local-scan',exploration,scan_camera,scan_phone,scan_busy,publish=publish_scan)
     app.state.local_scan=local_scan
     from .autonomy import AutonomousSurvey,StudioInputs
+    from .stationary_recovery import StationaryRecovery
     autonomy=AutonomousSurvey(Path(data_dir)/'autonomy',exploration,local_scan,StudioInputs(app,local_scan))
     app.state.fieldmap_autonomy=autonomy
+    stationary = StationaryRecovery(autonomy)
     from .turn_calibration import TurnCalibration
     turn_calibration=TurnCalibration(Path(data_dir)/'turn-calibration',exploration,local_scan,
         StudioInputs(app,local_scan),lambda:getattr(app.state,'phone_vision',None))
@@ -161,13 +163,26 @@ def install(app, *, data_dir, allowed_origins=None, history_evidence_root=None,
         except (OSError,ValueError):raise HTTPException(404,'转角校对任务不存在') from None
 
     @router.get('/autonomy/status')
-    async def autonomy_status():return autonomy.status()
+    async def autonomy_status():
+        return {**autonomy.status(), 'stationary_recovery': stationary.status()}
+
+    @router.post('/autonomy/recover')
+    async def recover_stationary(request: Request):
+        value = await body(request)
+        try:
+            return await asyncio.wait_for(stationary.review(value), timeout=16)
+        except (ValueError, RuntimeError, OSError, httpx.HTTPError) as exc:
+            raise HTTPException(409, str(exc) or '驻点复核超时，保持停止') from None
 
     @router.post('/autonomy/start')
     async def autonomy_start(request:Request):
         value=await body(request)
-        try:return await autonomy.start(value)
-        except (ValueError,RuntimeError,OSError,httpx.HTTPError) as exc:raise HTTPException(409,str(exc)) from None
+        try:
+            if value.get('profile') == 'stationary_mapping':
+                return await asyncio.wait_for(stationary.start(value), timeout=25)
+            return await autonomy.start(value)
+        except (ValueError,RuntimeError,OSError,httpx.HTTPError) as exc:
+            raise HTTPException(409,str(exc) or '任务超时，请核对原回执') from None
 
     @router.post('/autonomy/stop')
     async def autonomy_stop(request:Request):
@@ -200,7 +215,8 @@ def install(app, *, data_dir, allowed_origins=None, history_evidence_root=None,
         if value:raise HTTPException(422,'停止请求不接收动作参数')
         try:
             if turn_calibration.starting or turn_calibration.state.get('running'):return await turn_calibration.stop('用户停止本地执行')
-            if autonomy.starting or autonomy.state.get('running'):return await autonomy.stop('用户停止本地执行')
+            if autonomy.starting or autonomy.state.get('running') or (stationary.status() or {}).get('phase') == 'authorized':
+                return await autonomy.stop('用户停止本地执行')
             return await local_scan.stop()
         except (OSError,httpx.HTTPError) as exc:raise HTTPException(503,str(exc)) from None
 
@@ -315,7 +331,7 @@ def install(app, *, data_dir, allowed_origins=None, history_evidence_root=None,
         # Sync camera/controller routes share AnyIO's limited worker pool.
         # Supervision and the durable stop latch must not queue behind them.
         value=await asyncio.to_thread(exploration.status)
-        value['autonomy']=autonomy.status()
+        value['autonomy']=await autonomy_status()
         value['turn_calibration']=turn_calibration.status()
         if autonomy.state.get('running') or turn_calibration.state.get('running'):
             value.update(execution='vehicle_local_decisions',heartbeat_owner='vehicle_local',supervisor_connected=False)
