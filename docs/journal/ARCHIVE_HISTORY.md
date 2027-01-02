@@ -55,3 +55,11 @@
 - [E 盘核验回执](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/verification.json) · [G 盘核验回执](/G:/RobotBackups/2027-01-02/XLeRobot-StationaryMap-01/verification.json)
 - [现场三路照片和 Studio 录屏](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/01-stationary-20270102.mp4) · [驻点图与照片标注](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/station-map-20270102.png)
 - [合成办公室规划回放](/E:/ColdArchive/2027-01-02/XLeRobot-StationaryMap-01/02-synthetic-replay-20270102.mp4) 使用车载隔离演算结果。现场自主启动被原停止锁拒绝，实际行驶与转向均为 0 次。
+
+## 20270102 停车观察恢复与新旧照片对照
+
+车端驻点观察 `3f6c79b8eab34608989dd97b4c08e096`。每处 4 个文件、5,801,362 字节，核验 `recovery-20270102-evidence.zip` 内 72 项和嵌套包。两份 `verification.json` 的 SHA-256 为 `5656c54395d28b276fcbdeb0bdafcd2873bc8d160e15e59d09f6e81b84a54726`。
+
+- [E 盘回执](/E:/ColdArchive/2027-01-02/XLeRobot-Recovery-01/verification.json) · [G 盘回执](/G:/RobotBackups/2027-01-02/XLeRobot-Recovery-01/verification.json)
+- [车端状态及地图对照录屏](/E:/ColdArchive/2027-01-02/XLeRobot-Recovery-01/station-recovery-20270102.mp4) · [同一驻点的两时段照片入口](/E:/ColdArchive/2027-01-02/XLeRobot-Recovery-01/station-comparison-20270102.png)
+- `fresh-views.zip` 含 9 张实拍、原结果和车端图像对照记录。原运动锁保留，摄像机复核没有产生底盘行驶。
