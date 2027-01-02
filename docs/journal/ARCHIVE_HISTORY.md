@@ -39,3 +39,11 @@
 - 每处 3,690 个文件，13,580,583,195 字节。其中 63 个压缩包合计 11,770,696,245 字节，含 139,406 个文件条目，跨版本重复计数。包和逐文件清单已经两处读回。`SHA256SUMS.txt` 的 SHA-256 均为 `1d79c920c39ce3c681cdf2b52b8e9ac903fa9ef784ba5a406af53b948944d03c`。
 - `VERIFY.json` 是本批总回执，`receipt.json` 是首批 40 个工作端包的阶段回执。`README.txt` 说明如何向独立目录解压和复验。旧档案不参与当前控制。两份 Git 档案都已单独试解压并通过 `git fsck --full`，范围为本地可读的 304 个提交。
 - 车端资料为分目录、分时只读快照，两库使用 SQLite 在线备份，另取 18 个日期的试验记录。工作端筛选本项目已有证据，排除虚拟环境、工具缓存和认证材料等。车端筛选排除 53 项，旧 `recordings`、`poses`、`experiments` 目录在本次查询位置缺席。109 次早期地图图像引用缺少原始哈希，保留本批读取摘要。范围与复核路径见[增订版方案](../autonomy/STUDIO_REDESIGN_20261229_ZH.md)。
+
+## 20270102 车载 Studio 2.0 实测
+
+以 12 月 29 日备份为基线，另存本批新增资料。每处 4 个文件、37,357,131 字节。`verification.json` 的 SHA-256 均为 `e7934848887097c9ef2e17ebe8601e81da18feacf0fcb0de7499a14e9be67b2f`。两个位置均按文件摘要与压缩包内部 44 项清单读回。
+
+- [E 盘核验回执](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/verification.json) · [G 盘核验回执](/G:/RobotBackups/2027-01-02/XLeRobot-Studio/verification.json)
+- [三路实机头部诊断](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/01-Head-Check-20270102.mp4) · [车载网页实录](/E:/ColdArchive/2027-01-02/XLeRobot-Studio/02-Studio-8770-20270102.mp4)
+- 同目录 `evidence-20270102.zip` 保存原始诊断、对应 Studio 两段录制、逐拍回读、浏览器取证和版本回执。第一段含右夹爪单次电压异常导致的中断。第二段为重新检查后的独立回调。两段之间的检查时间已剪去。地图与三维为旧记录回看。
